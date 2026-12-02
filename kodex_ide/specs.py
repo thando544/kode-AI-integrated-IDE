@@ -22,8 +22,18 @@ def _obj(properties: dict[str, Any], required: list[str] | None = None) -> dict[
 
 SPECS: tuple[ToolSpec, ...] = (
     ToolSpec('project_overview',
-             'START HERE. Returns the top-level layout, languages by file count, and the contents of README and manifest files '
-             '(package.json, pyproject.toml, ...). Call this before anything else to understand the project.', _obj({})),
+             'START HERE. Read-only repository intelligence overview: languages, frameworks, package managers, '
+             'entry-point candidates with evidence, test summary, and manifest excerpts. '
+             'Call this before anything else to understand the project. Does not modify or execute the project.',
+             _obj({})),
+    ToolSpec('architecture_report',
+             'Read-only evidence-backed architecture report for the opened project: stack, entry points, module map, '
+             'dependencies, data-flow, testing, observations, limitations, and a Mermaid diagram. '
+             'Every significant finding includes path, line range when known, evidence, and verified/inferred/unknown status. '
+             'Does not modify or execute the project. Optional section: all, overview, stack, entrypoints, modules, '
+             'dependencies, data_flow, testing, observations, limitations, mermaid.',
+             _obj({'section': {'type': 'string', 'description': 'Report section to return. Default all.'},
+                   'force': {'type': 'boolean', 'description': 'Rebuild the index even if fingerprints are unchanged.'}})),
     ToolSpec('list_dir', 'List files and folders under a directory. Names, kinds and sizes only. Depth 1-3.',
              _obj({'path': {'type': 'string', 'description': 'Directory relative to the project root. Empty for the root.'},
                    'depth': {'type': 'integer', 'description': 'Levels to include, 1 to 3. Default 1.'}})),

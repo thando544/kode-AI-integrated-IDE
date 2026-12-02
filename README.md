@@ -7,7 +7,8 @@ like Cline. It talks to Ollama directly on `127.0.0.1:11434`, so it works offlin
 
 ```bash
 ./run.sh /path/to/project        # desktop app
-python3 -m kodex_ide.cli /path/to/project "your task" [--model qwen3:8b] [--yes]   # terminal, good for benchmarks
+python3 -m kodex_ide.cli /path/to/project "your task" [--model qwen3:8b] [--yes]   # terminal agent
+python3 -m kodex_ide.cli /path/to/project --analyze [--format text|json] [--out FILE]  # read-only repo intelligence
 python3 -m unittest discover -s tests -t .                                         # tests
 ```
 
@@ -35,9 +36,11 @@ Checks after installing: `python3 -m tests.install_check`.
 
 ## How it works
 
-1. **Explore first.** The model's first call is `project_overview` (layout, languages, README and manifests). It then uses
-   `list_dir`, `search_code` and `read_file` (max 200 lines per call) one slice at a time. The file it reads is shown in the
-   editor with the lines highlighted.
+1. **Explore first.** The model's first call is `project_overview` (structured repository intelligence: languages, frameworks,
+   entry-point candidates, tests, manifest excerpts). For architecture, dependencies, data-flow and Mermaid diagrams it calls
+   `architecture_report`. It then uses `list_dir`, `search_code` and `read_file` (max 200 lines per call) for details that need
+   paging. The file it reads is shown in the editor with the lines highlighted. Analysis is read-only and does not execute
+   project code. See `tests/benchmarks/comprehension_cases.md`.
 2. **Enforced, not just requested.** `edit_file` is refused for any file the model has not read in this conversation.
 3. **You approve every change.** `edit_file` (shown as a diff), `create_file` and `run_checks` wait for Approve or Decline.
 4. **Bounded.** 16 steps per task. At most 2 nudges when the model says "let me do X" but forgets to call the tool.

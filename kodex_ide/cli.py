@@ -1,15 +1,18 @@
 """Terminal front end. Useful for trying the engine and for scripting benchmarks.
 
     python3 -m kodex_ide.cli PROJECT_DIR "task" [--model qwen3:8b] [--yes]
+    python3 -m kodex_ide.cli PROJECT_DIR --analyze [--format json|text] [--out FILE] [--force]
 """
 from __future__ import annotations
 
 import argparse
 import json
 import sys
+from pathlib import Path
 from typing import Any
 
 from .agent import Agent, AgentEvent
+from .intelligence import RepositoryIntelligence, invalidate_index
 from .ollama import DEFAULT_URL, ModelError, OllamaClient
 from .safety import PathError, Project
 from .sessions import SessionLog
@@ -25,12 +28,22 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('--context', type=int, default=16384)
     parser.add_argument('--max-steps', type=int, default=16)
     parser.add_argument('--yes', action='store_true', help='Approve edits, new files and checks without asking.')
+    parser.add_argument('--analyze', action='store_true',
+                        help='Run read-only repository intelligence and print a report (no model, no writes).')
+    parser.add_argument('--format', choices=('text', 'json'), default='text',
+                        help='Report format for --analyze (default: text).')
+    parser.add_argument('--out', help='Write --analyze output to this file instead of stdout.')
+    parser.add_argument('--force', action='store_true', help='Rebuild the intelligence index for --analyze.')
     options = parser.parse_args(argv)
     try:
         project = Project(options.project)
     except PathError as error:
         print(f'Error: {error}', file=sys.stderr)
         return 2
+
+    if options.analyze:
+        return _run_analyze(project, options.format, options.out, options.force)
+
     client = OllamaClient(options.url)
     try:
         available = client.models()
@@ -74,6 +87,24 @@ def main(argv: list[str] | None = None) -> int:
             agent.run(task)
     except (EOFError, KeyboardInterrupt):
         return 0
+
+
+def _run_analyze(project: Project, fmt: str, out: str | None, force: bool) -> int:
+    if force:
+        invalidate_index(project)
+    engine = RepositoryIntelligence(project)
+    report = engine.analyze(force=force)
+    if fmt == 'json':
+        body = json.dumps(report, indent=2, sort_keys=True)
+    else:
+        body = engine.text_report(force=False)
+    if out:
+        path = Path(out).expanduser()
+        path.write_text(body + ('' if body.endswith('\n') else '\n'), encoding='utf-8')
+        print(f'Wrote {fmt} report to {path}', file=sys.stderr)
+    else:
+        print(body)
+    return 0
 
 
 if __name__ == '__main__':

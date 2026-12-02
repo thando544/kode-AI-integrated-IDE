@@ -5,7 +5,8 @@ from typing import Any
 
 # (icon name, past/present phrase builder)
 ICONS = {
-    'project_overview': 'view-list-symbolic', 'list_dir': 'folder-symbolic', 'search_code': 'system-search-symbolic',
+    'project_overview': 'view-list-symbolic', 'architecture_report': 'view-continuous-symbolic',
+    'list_dir': 'folder-symbolic', 'search_code': 'system-search-symbolic',
     'read_file': 'text-x-generic-symbolic', 'edit_file': 'document-edit-symbolic', 'create_file': 'document-new-symbolic',
     'run_checks': 'media-playback-start-symbolic',
 }
@@ -15,6 +16,9 @@ def describe_call(name: str, args: dict[str, Any]) -> str:
     path = str(args.get('path') or '').strip()
     if name == 'project_overview':
         return 'Looking at the project layout'
+    if name == 'architecture_report':
+        section = str(args.get('section') or 'all')
+        return 'Analysing repository architecture' if section in ('', 'all') else f'Analysing architecture ({section})'
     if name == 'list_dir':
         return f'Browsing {path}' if path and path != '.' else 'Browsing the project root'
     if name == 'search_code':
@@ -51,6 +55,11 @@ def describe_result(name: str, result: dict[str, Any]) -> tuple[str, bool]:
     if name == 'project_overview':
         languages = ', '.join(list(result.get('languages_by_file_count', {}))[:3])
         return languages or 'done', False
+    if name == 'architecture_report':
+        if 'section' in result and result.get('section') != 'project_overview':
+            return result.get('section', 'section'), False
+        entrypoints = result.get('application_entry_points') or []
+        return f'{len(entrypoints)} entry point(s)', False
     if name == 'edit_file':
         return 'Saved', False
     if name == 'create_file':

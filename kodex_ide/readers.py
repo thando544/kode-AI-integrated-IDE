@@ -1,28 +1,21 @@
-"""Read-only tools: list, read, search and project overview."""
+"""Read-only tools: list, read, search, project overview and architecture report."""
 from __future__ import annotations
 
 import json
 import os
 import shutil
 import subprocess
-from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from .common import MAX_READ_LINES, ToolError, clip, int_arg, read_text
+from .intelligence import RepositoryIntelligence
 from .safety import SKIP_DIRS, Project, is_secret_name
 
 MAX_ENTRIES = 200
 MAX_MATCHES = 40
+# Kept for compatibility with older callers/tests that imported these names.
 SCAN_LIMIT = 20_000
-
-LANGUAGES = {
-    '.py': 'Python', '.ts': 'TypeScript', '.tsx': 'TypeScript', '.js': 'JavaScript', '.jsx': 'JavaScript',
-    '.mjs': 'JavaScript', '.java': 'Java', '.kt': 'Kotlin', '.cs': 'C#', '.c': 'C', '.h': 'C/C++ header',
-    '.cpp': 'C++', '.cc': 'C++', '.hpp': 'C++', '.go': 'Go', '.rs': 'Rust', '.rb': 'Ruby', '.php': 'PHP',
-    '.swift': 'Swift', '.sh': 'Shell', '.sql': 'SQL', '.html': 'HTML', '.css': 'CSS', '.md': 'Markdown',
-    '.json': 'JSON', '.yaml': 'YAML', '.yml': 'YAML', '.toml': 'TOML',
-}
 MANIFESTS = (
     'README.md', 'README', 'readme.md', 'package.json', 'pyproject.toml', 'requirements.txt', 'setup.py',
     'pom.xml', 'build.gradle', 'build.gradle.kts', 'Cargo.toml', 'go.mod', 'Makefile', 'CMakeLists.txt',
@@ -113,18 +106,9 @@ def search_code(project: Project, args: dict[str, Any]) -> dict[str, Any]:
 
 
 def project_overview(project: Project, _args: dict[str, Any]) -> dict[str, Any]:
-    top = list_dir(project, {'path': '', 'depth': 1})['entries']
-    counts: Counter[str] = Counter()
-    scanned = 0
-    for _current, dirs, files in os.walk(project.root):
-        dirs[:] = [d for d in dirs if d not in SKIP_DIRS and not is_secret_name(d)]
-        for file in files:
-            scanned += 1
-            language = LANGUAGES.get(Path(file).suffix.lower())
-            if language:
-                counts[language] += 1
-        if scanned > SCAN_LIMIT:
-            break
+    """Structured repository overview from the read-only intelligence engine."""
+    overview = RepositoryIntelligence(project).overview()
+    # Preserve a compact manifest excerpt map for models that expect the old shape.
     manifests: dict[str, Any] = {}
     for name in MANIFESTS:
         candidate = project.root / name
@@ -133,7 +117,54 @@ def project_overview(project: Project, _args: dict[str, Any]) -> dict[str, Any]:
                 lines = read_text(candidate).splitlines()
             except ToolError:
                 continue
-            manifests[name] = {'lines': len(lines), 'text': '\n'.join(clip(line, 200) for line in lines[:80]), 'truncated': len(lines) > 80}
-    return {'project': project.name, 'top_level': top, 'languages_by_file_count': dict(counts.most_common(8)),
-            'files_scanned': min(scanned, SCAN_LIMIT), 'manifests': manifests,
-            'next_step': 'Use list_dir on the main source folder, then read_file on the entry point.'}
+            manifests[name] = {
+                'lines': len(lines),
+                'text': '\n'.join(clip(line, 200) for line in lines[:80]),
+                'truncated': len(lines) > 80,
+            }
+    overview['manifests'] = manifests
+    overview['top_level'] = list_dir(project, {'path': '', 'depth': 1})['entries']
+    return overview
+
+
+def architecture_report(project: Project, args: dict[str, Any]) -> dict[str, Any]:
+    """Full evidence-backed architecture report. Read-only; never executes project code."""
+    force = bool(args.get('force')) if isinstance(args, dict) else False
+    section = str(args.get('section') or 'all').strip().lower() if isinstance(args, dict) else 'all'
+    report = RepositoryIntelligence(project).analyze(force=force)
+    if section in ('', 'all'):
+        return report
+    mapping = {
+        'overview': 'project_overview',
+        'project_overview': 'project_overview',
+        'stack': 'technology_stack',
+        'technology_stack': 'technology_stack',
+        'entrypoints': 'application_entry_points',
+        'application_entry_points': 'application_entry_points',
+        'modules': 'module_map',
+        'module_map': 'module_map',
+        'dependencies': 'dependency_map',
+        'dependency_map': 'dependency_map',
+        'data_flow': 'data_flow_analysis',
+        'data_flow_analysis': 'data_flow_analysis',
+        'testing': 'testing_infrastructure',
+        'testing_infrastructure': 'testing_infrastructure',
+        'observations': 'architectural_observations',
+        'architectural_observations': 'architectural_observations',
+        'limitations': 'known_limitations',
+        'known_limitations': 'known_limitations',
+        'mermaid': 'architecture_diagram_mermaid',
+        'architecture_diagram_mermaid': 'architecture_diagram_mermaid',
+    }
+    key = mapping.get(section)
+    if key is None:
+        raise ToolError(
+            'Unknown section. Use all, overview, stack, entrypoints, modules, dependencies, '
+            'data_flow, testing, observations, limitations, or mermaid.'
+        )
+    return {
+        'section': key,
+        'project': project.name,
+        key: report.get(key),
+        'known_limitations': report.get('known_limitations'),
+    }

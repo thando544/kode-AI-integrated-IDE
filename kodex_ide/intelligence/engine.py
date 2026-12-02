@@ -1,0 +1,294 @@
+"""Repository Intelligence Engine — read-only orchestration over a Project."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import Any
+
+from ..safety import Project
+from .architecture import analyse_architecture
+from .cache import ContentCache
+from .deps import import_relationships, package_dependencies
+from .entrypoints import discover_entrypoints
+from .manifests import discover_manifests, summarize_stack
+from .report import build_report, observation_from_parts, relationships_to_dicts, render_text_report
+from .scanner import ScanResult, files_of_kind, scan_repository
+
+# Process-local indexes keyed by real project root. Invalidated when fingerprints change.
+_INDEXES: dict[str, 'RepositoryIndex'] = {}
+
+
+@dataclass
+class RepositoryIndex:
+    root: str
+    scan: ScanResult
+    file_fingerprints: dict[str, str] = field(default_factory=dict)
+    payload: dict[str, Any] | None = None
+
+    def is_current(self, fresh: ScanResult) -> bool:
+        if fresh.truncated != self.scan.truncated or fresh.files_seen != self.scan.files_seen:
+            return False
+        fresh_map = {item.path: item.fingerprint for item in fresh.files}
+        return fresh_map == self.file_fingerprints
+
+
+class RepositoryIntelligence:
+    """Build and query a structured understanding of one workspace. Never modifies it."""
+
+    def __init__(self, project: Project):
+        self.project = project
+        self.cache = ContentCache(project)
+
+    def analyze(self, *, force: bool = False) -> dict[str, Any]:
+        """Return a full evidence-backed report dict. Uses incremental cache when valid."""
+        key = str(self.project.root)
+        scan = scan_repository(self.project)
+        cached = _INDEXES.get(key)
+        if not force and cached is not None and cached.payload is not None and cached.is_current(scan):
+            report = dict(cached.payload)
+            report['index_meta'] = {
+                **(report.get('index_meta') or {}),
+                'cache': 'hit',
+                'reused': True,
+            }
+            return report
+
+        self.cache.clear()
+        payload = self._build_payload(scan)
+        report = build_report(payload)
+        _INDEXES[key] = RepositoryIndex(
+            root=key,
+            scan=scan,
+            file_fingerprints={item.path: item.fingerprint for item in scan.files},
+            payload=report,
+        )
+        return report
+
+    def overview(self) -> dict[str, Any]:
+        """Compact overview suitable for the existing project_overview tool."""
+        report = self.analyze()
+        overview = report.get('project_overview') or {}
+        stack = report.get('technology_stack') or {}
+        entrypoints = report.get('application_entry_points') or []
+        return {
+            'project': overview.get('project') or self.project.name,
+            'top_level': overview.get('top_level') or [],
+            'languages_by_file_count': overview.get('languages_by_file_count') or {},
+            'files_scanned': overview.get('files_seen') or overview.get('files_indexed') or 0,
+            'files_indexed': overview.get('files_indexed') or 0,
+            'kind_counts': overview.get('kind_counts') or {},
+            'ecosystems': stack.get('ecosystems') or [],
+            'package_managers': stack.get('package_managers') or [],
+            'frameworks': [item.get('title') for item in stack.get('frameworks') or []],
+            'entry_points': [
+                {
+                    'title': item.get('title'),
+                    'status': item.get('status'),
+                    'path': (item.get('evidence') or [{}])[0].get('path'),
+                    'line': (item.get('evidence') or [{}])[0].get('start_line'),
+                }
+                for item in entrypoints[:12]
+            ],
+            'manifest_paths': stack.get('manifest_paths') or [],
+            'testing': {
+                'test_file_count': (report.get('testing_infrastructure') or {}).get('test_file_count', 0),
+                'test_directories': (report.get('testing_infrastructure') or {}).get('test_directories') or [],
+            },
+            'truncated': overview.get('truncated', False),
+            'next_step': (
+                'Call architecture_report for the full evidence-backed analysis and Mermaid diagram. '
+                'Use read_file on entry points and important modules before editing.'
+            ),
+            'analysis_cache': (report.get('index_meta') or {}).get('cache', 'miss'),
+        }
+
+    def text_report(self, *, force: bool = False) -> str:
+        return render_text_report(self.analyze(force=force))
+
+    def _build_payload(self, scan: ScanResult) -> dict[str, Any]:
+        manifests = discover_manifests(scan, self.cache)
+        stack = summarize_stack(manifests, scan.languages)
+        entrypoints = discover_entrypoints(scan, self.cache, manifests)
+        imports = import_relationships(scan, self.cache)
+        architecture = analyse_architecture(scan, self.cache)
+        testing = self._testing(scan, manifests)
+        modules = self._module_map(scan)
+        observations = self._observations(scan, stack, entrypoints, architecture, testing)
+
+        # Top-level names from directories + files with no slash.
+        names = sorted({
+            *(item.split('/', 1)[0] + ('/' if '/' in item else '') for item in scan.directories if '/' not in item),
+            *(item.path for item in scan.files if '/' not in item.path),
+        })
+        top_level = [{'path': name, 'kind': 'dir' if name.endswith('/') else 'file'} for name in names[:80]]
+
+        return {
+            'project_overview': {
+                'project': self.project.name,
+                'root': str(self.project.root),
+                'files_indexed': len(scan.files),
+                'files_seen': scan.files_seen,
+                'truncated': scan.truncated,
+                'languages_by_file_count': scan.languages,
+                'kind_counts': scan.kind_counts,
+                'top_level': top_level,
+                'skipped_dirs_sample': scan.skipped_dirs[:40],
+            },
+            'technology_stack': stack,
+            'entrypoints': [item.to_dict() for item in entrypoints],
+            'module_map': modules,
+            'dependency_map': {
+                'packages': package_dependencies(manifests),
+                'import_relationships': relationships_to_dicts(imports),
+            },
+            'architecture': architecture,
+            'testing': testing,
+            'observations': observations,
+            'limitations': [
+                'Analysis is read-only and does not execute project code.',
+                'Secret and blocked paths are excluded by safety.Project.resolve.',
+                'Large or binary files are classified but not content-scanned.',
+            ],
+            'cache_stats': self.cache.stats(),
+            'index_meta': {
+                'cache': 'miss',
+                'reused': False,
+                'scan_limit_hit': scan.truncated,
+            },
+        }
+
+    def _module_map(self, scan: ScanResult) -> list[dict[str, Any]]:
+        important = []
+        for record in scan.files:
+            if record.kind in {'secret', 'binary', 'asset', 'generated'}:
+                continue
+            if record.kind in {'manifest', 'config', 'documentation', 'migration', 'build', 'deployment'}:
+                important.append({
+                    'path': record.path,
+                    'kind': record.kind,
+                    'language': record.language,
+                    'status': 'verified',
+                    'bytes': record.bytes,
+                })
+            elif record.kind == 'source' and record.path.count('/') <= 2:
+                important.append({
+                    'path': record.path,
+                    'kind': record.kind,
+                    'language': record.language,
+                    'status': 'inferred',
+                    'bytes': record.bytes,
+                    'note': 'Top-level/near-root source module candidate',
+                })
+        # Always include a sample of source roots by first path segment.
+        return important[:120]
+
+    def _testing(self, scan: ScanResult, manifests: list) -> dict[str, Any]:
+        tests = files_of_kind(scan, 'test')
+        directories = sorted({item.path.rsplit('/', 1)[0] for item in tests if '/' in item.path})
+        findings = []
+        for manifest in manifests:
+            for script_name, command in manifest.scripts.items():
+                if 'test' in script_name.lower() or 'pytest' in command.lower() or 'jest' in command.lower():
+                    findings.append({
+                        'title': f'test script:{script_name}',
+                        'detail': command,
+                        'status': 'verified',
+                        'category': 'testing',
+                        'evidence': [{'path': manifest.path, 'excerpt': f'{script_name}: {command}', 'status': 'verified'}],
+                    })
+            for dep in manifest.dependencies:
+                name = str(dep.get('name', '')).lower()
+                if name in {'pytest', 'jest', 'mocha', 'vitest', 'junit', 'phpunit', 'go test'} or name.endswith('junit-jupiter'):
+                    findings.append({
+                        'title': f'test dependency:{dep.get("name")}',
+                        'detail': f'Declared in {manifest.path}',
+                        'status': 'verified',
+                        'category': 'testing',
+                        'evidence': [{'path': manifest.path, 'excerpt': str(dep), 'status': 'verified'}],
+                    })
+        if any(item.path.endswith('pytest.ini') or item.path.endswith('phpunit.xml') or item.path.endswith('phpunit.xml.dist') for item in scan.files):
+            for item in scan.files:
+                if item.path.endswith(('pytest.ini', 'phpunit.xml', 'phpunit.xml.dist', 'jest.config.js', 'vitest.config.ts')):
+                    findings.append({
+                        'title': f'test config:{item.path}',
+                        'detail': 'Test runner configuration file present.',
+                        'status': 'verified',
+                        'category': 'testing',
+                        'evidence': [{'path': item.path, 'status': 'verified'}],
+                    })
+        return {
+            'test_file_count': len(tests),
+            'test_directories': directories[:40],
+            'test_files_sample': [item.path for item in tests[:40]],
+            'findings': findings[:40],
+        }
+
+    def _observations(self, scan, stack, entrypoints, architecture, testing) -> list[dict[str, Any]]:
+        observations = []
+        if not entrypoints:
+            observations.append(observation_from_parts(
+                'No verified entry point',
+                'No application entry point could be verified from manifests or source patterns.',
+                'unknown',
+            ))
+        elif all(item.status != 'verified' for item in entrypoints):
+            observations.append(observation_from_parts(
+                'Entry points are inferred only',
+                'Entry points were inferred from conventions; confirm before relying on them.',
+                'inferred',
+                entrypoints,
+            ))
+        if not stack.get('frameworks'):
+            observations.append(observation_from_parts(
+                'No framework dependency verified',
+                'No known web/app framework was found in manifests.',
+                'unknown',
+            ))
+        if testing.get('test_file_count', 0) == 0:
+            observations.append(observation_from_parts(
+                'No test files classified',
+                'No files matched test path/name heuristics.',
+                'unknown',
+            ))
+        if scan.truncated:
+            observations.append(observation_from_parts(
+                'Scan truncated',
+                'File scan hit the configured limit; some files were not indexed.',
+                'verified',
+            ))
+        routes = architecture.get('routes') or []
+        if routes:
+            observations.append(observation_from_parts(
+                'HTTP routes detected',
+                f'{len(routes)} route registration(s) found with textual evidence.',
+                'verified',
+                routes,
+            ))
+            for route in routes[:20]:
+                observations.append(route)
+        else:
+            observations.append(observation_from_parts(
+                'No HTTP routes verified',
+                'No route registration patterns matched in scanned sources.',
+                'unknown',
+            ))
+        for component in (architecture.get('components') or [])[:30]:
+            if component.get('category') in {'controller', 'service', 'repository', 'worker', 'integration'}:
+                observations.append(component)
+        if not architecture.get('data_flow'):
+            observations.append(observation_from_parts(
+                'No database interactions verified',
+                'No ORM/SQL client usage matched known patterns in scanned sources.',
+                'unknown',
+            ))
+        return observations
+
+
+def invalidate_index(project: Project | None = None) -> None:
+    if project is None:
+        _INDEXES.clear()
+        return
+    _INDEXES.pop(str(project.root), None)
+
+
+def analyze_project(project: Project, *, force: bool = False) -> dict[str, Any]:
+    return RepositoryIntelligence(project).analyze(force=force)

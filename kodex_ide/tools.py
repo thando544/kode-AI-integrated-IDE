@@ -12,8 +12,13 @@ __all__ = ['Toolbox', 'ToolError']
 
 Handler = Callable[[Project, dict[str, Any]], dict[str, Any]]
 HANDLERS: dict[str, Handler] = {
-    'project_overview': readers.project_overview, 'list_dir': readers.list_dir, 'search_code': readers.search_code,
-    'read_file': readers.read_file, 'edit_file': writers.edit_file, 'create_file': writers.create_file,
+    'project_overview': readers.project_overview,
+    'architecture_report': readers.architecture_report,
+    'list_dir': readers.list_dir,
+    'search_code': readers.search_code,
+    'read_file': readers.read_file,
+    'edit_file': writers.edit_file,
+    'create_file': writers.create_file,
     'run_checks': writers.run_checks,
 }
 
