@@ -10,3 +10,7 @@ find "$DATA/icons/hicolor" -name "$APP_ID.png" -delete 2>/dev/null || true
 gtk-update-icon-cache -f -t "$DATA/icons/hicolor" >/dev/null 2>&1 || true
 update-desktop-database "$DATA/applications" >/dev/null 2>&1 || true
 echo "Removed KODEX IDE launcher and icons."
+
+
+
+ 

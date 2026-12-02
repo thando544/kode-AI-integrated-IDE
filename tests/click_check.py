@@ -5,7 +5,7 @@ gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
 from gi.repository import Adw, GLib, Gtk  # noqa: E402
 
-from kodex_ide.app import Window  # noqa: E402
+from kodex_ide.app import Window
 
 
 def main() -> None:
@@ -20,7 +20,6 @@ def main() -> None:
             tree = window.tree
             results['single_click_property'] = tree.view.get_activate_on_single_click()
             store = tree.store
-            # Expand "src" by activating it once, as a single click would.
             src = store.get_iter_first()
             src_path = store.get_path(src)
             tree.view.row_activated(src_path, tree.view.get_column(0))
