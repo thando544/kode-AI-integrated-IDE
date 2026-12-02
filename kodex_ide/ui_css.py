@@ -1,0 +1,102 @@
+"""Builds the application stylesheet from a Theme. Pure strings, no GTK, so it can be unit tested."""
+from __future__ import annotations
+
+from string import Template
+
+from .filetypes import PALETTE, letters_color
+from .themes import Theme, rgba
+
+CODE_FONT = '"JetBrains Mono", "Fira Code", "Ubuntu Mono", "DejaVu Sans Mono", monospace'
+
+BASE = Template("""
+:root {
+  --window-bg-color: $side; --window-fg-color: $fg;
+  --view-bg-color: $bg; --view-fg-color: $fg;
+  --headerbar-bg-color: $panel; --headerbar-fg-color: $fg; --headerbar-backdrop-color: $panel;
+  --headerbar-border-color: $border;
+  --card-bg-color: $panel; --card-fg-color: $fg;
+  --popover-bg-color: $panel; --popover-fg-color: $fg;
+  --dialog-bg-color: $panel; --dialog-fg-color: $fg;
+  --sidebar-bg-color: $side; --sidebar-fg-color: $fg;
+  --accent-bg-color: $accent; --accent-color: $accent; --accent-fg-color: $accent_fg;
+}
+.kodex-editor, .kodex-editor text, .kodex-codeblock text, .kodex-codetext, .kodex-codetext text {
+  background-color: $bg; color: $fg; font-family: $font; font-size: ${size}pt; caret-color: $fg; }
+.kodex-editor text selection { background-color: $sel; color: inherit; }
+.kodex-gutter, .kodex-gutter text { background-color: $bg; color: $gutter; font-family: $font; font-size: ${size}pt; }
+.kodex-filebar { background-color: $panel; padding: 5px 14px; border-bottom: 1px solid $border; }
+.kodex-findbar { background-color: $panel; padding: 6px 14px; border-bottom: 1px solid $border; }
+.kodex-chip { padding: 2px 10px; border-radius: 99px; background-color: $hl; font-size: 9pt; }
+.kodex-readonly { padding: 2px 10px; border-radius: 99px; background-color: $border; font-size: 9pt; }
+.kodex-empty-code { background-color: $bg; }
+.kodex-side { background-color: $side; }
+.kodex-tree-header { padding: 12px 14px 6px 14px; font-size: 8.5pt; font-weight: 800; letter-spacing: 1px; opacity: 0.65; }
+.kodex-explorer { background: transparent; }
+.kodex-explorer row { border-radius: 7px; margin: 1px 8px; padding: 3px 4px; }
+.kodex-explorer row:hover { background-color: $hover; }
+.kodex-explorer row:selected { background-color: $selrow; color: $fg; }
+.kodex-folder { color: $folder; }
+.kodex-badge { font-size: 7pt; font-weight: 800; border-radius: 4px; padding: 1px 3px; min-width: 24px; }
+.kodex-status { background-color: $panel; border-top: 1px solid $border; padding: 3px 12px; font-size: 9pt; }
+.kodex-status label { opacity: 0.85; }
+.kodex-chat { background-color: $side; border-left: 1px solid $border; }
+.kodex-chat-header { padding: 9px 12px 9px 14px; border-bottom: 1px solid $border; }
+.kodex-brand { font-weight: 800; letter-spacing: 1px; }
+.kodex-model { font-size: 8.5pt; opacity: 0.6; }
+.kodex-user { background-color: $accent; color: $accent_fg; border-radius: 16px 16px 4px 16px; padding: 8px 13px; }
+.kodex-author { font-size: 8pt; font-weight: 700; letter-spacing: 1px; color: $accent; }
+.kodex-heading { font-weight: 700; font-size: 11.5pt; margin-top: 4px; }
+.kodex-step { padding: 3px 4px; font-size: 9.5pt; }
+.kodex-step-detail { opacity: 0.55; font-size: 9pt; }
+.kodex-step-bad { color: $bad; opacity: 1; }
+.kodex-step-ok { color: $good; }
+.kodex-codeblock { background-color: $bg; border-radius: 10px; border: 1px solid $border; }
+.kodex-codehead { background-color: $panel; border-radius: 10px 10px 0 0; padding: 2px 6px 2px 12px; font-size: 8.5pt; }
+.kodex-approval { background-color: $panel; border-radius: 12px; border: 1px solid $warn; }
+.kodex-approval-title { font-weight: 700; }
+.kodex-diff, .kodex-diff text { background-color: $bg; color: $fg; font-family: $font; font-size: 9.5pt; }
+.kodex-notice { background-color: $bad_bg; color: $bad; border-radius: 10px; padding: 8px 12px; }
+.kodex-info { font-size: 8.5pt; opacity: 0.55; }
+.kodex-input { background-color: $panel; border-radius: 14px; border: 1px solid $border; }
+.kodex-input:focus-within { border-color: $accent; }
+.kodex-input text { background-color: transparent; }
+.kodex-placeholder { opacity: 0.45; }
+.kodex-busy { font-size: 9pt; opacity: 0.7; }
+.kodex-suggest { border-radius: 99px; padding: 5px 14px; }
+.kodex-hero { font-size: 15pt; font-weight: 800; }
+""")
+
+
+def feedback_colors(dark: bool) -> dict[str, str]:
+    return {'add': '#98c379' if dark else '#2e7d32', 'del': '#e06c75' if dark else '#c62828',
+            'add_bg': rgba('#98c379', 0.14) if dark else rgba('#2e7d32', 0.12),
+            'del_bg': rgba('#e06c75', 0.14) if dark else rgba('#c62828', 0.10)}
+
+
+def swatch_rules() -> str:
+    """Colour chips for the theme menu. They show every theme's own colours, whichever theme is active."""
+    from .themes import THEMES
+    rules = ['.kodex-swatch { border-radius: 99px; border: 1px solid alpha(currentColor, 0.25); }',
+             '.kodex-swatch-system { background-image: linear-gradient(135deg, #1e2227 0%, #1e2227 50%, #fafafa 50%, #fafafa 100%); }']
+    for theme in THEMES:
+        rules.append(f'.kodex-swatch-{theme.key} {{ background-image: linear-gradient(135deg, {theme.bg} 0%, {theme.bg} 52%, {theme.accent} 52%, {theme.accent} 100%); }}')
+    return '\n'.join(rules)
+
+
+def badge_rules(dark: bool) -> str:
+    rules = []
+    for key, base in PALETTE.items():
+        rules.append(f'.kodex-badge-{key} {{ background-color: {rgba(base, 0.20)}; color: {letters_color(key, dark)}; }}')
+    return '\n'.join(rules)
+
+
+def build_css(theme: Theme, font_pt: int) -> str:
+    bad = '#e06c75' if theme.dark else '#c62828'
+    values = {
+        'side': theme.side, 'fg': theme.fg, 'bg': theme.bg, 'panel': theme.panel, 'accent': theme.accent, 'accent_fg': theme.accent_fg,
+        'gutter': theme.gutter, 'sel': theme.sel, 'font': CODE_FONT, 'size': font_pt,
+        'border': rgba(theme.fg, 0.12), 'hover': rgba(theme.fg, 0.07), 'selrow': rgba(theme.accent, 0.24),
+        'hl': rgba(theme.accent, 0.26), 'folder': theme.color('type'), 'bad': bad, 'bad_bg': rgba(bad, 0.14),
+        'good': '#98c379' if theme.dark else '#2e7d32', 'warn': rgba('#e5c07b' if theme.dark else '#b87b00', 0.7),
+    }
+    return BASE.substitute(values) + '\n' + badge_rules(theme.dark) + '\n' + swatch_rules()

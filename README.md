@@ -1,0 +1,56 @@
+# KODEX IDE
+
+A local desktop app (Python + GTK4/libadwaita) where a local model explores a project before it changes anything,
+like Cline. It talks to Ollama directly on `127.0.0.1:11434`, so it works offline and does not go through the gateway.
+
+## Run
+
+```bash
+./run.sh /path/to/project        # desktop app
+python3 -m kodex_ide.cli /path/to/project "your task" [--model qwen3:8b] [--yes]   # terminal, good for benchmarks
+python3 -m unittest discover -s tests -t .                                         # tests
+```
+
+Syntax colours are built in (no extra packages). The theme follows your system dark/light setting
+(One Dark / One Light colours). Python, JavaScript/TypeScript, Java, C#, C, C++, Go, Rust, shell, JSON, YAML, SQL, HTML and CSS are coloured;
+other files show as plain text.
+
+Visual checks (need a graphical session, not part of the unit tests):
+
+```bash
+python3 -m tests.render_check /tmp/ide.png dark    # saves a screenshot of the window with sample chat content (or: light)
+python3 -m tests.click_check                       # confirms one click opens a file and expands a folder
+```
+
+## Install on this computer (no sudo)
+
+```bash
+./install.sh      # adds "KODEX IDE" to the app grid with its icon, and a `kodex-ide [folder]` command
+./uninstall.sh    # removes both; your projects and data/ are left alone
+```
+
+The launcher points at this folder, so code changes apply the next time you open the app. If you move or rename the folder, run `./install.sh` again.
+To rebuild the icon from a different picture: `python3 tools/make_icons.py path/to/picture.png` (needs Pillow), then `./install.sh`.
+Checks after installing: `python3 -m tests.install_check`.
+
+## How it works
+
+1. **Explore first.** The model's first call is `project_overview` (layout, languages, README and manifests). It then uses
+   `list_dir`, `search_code` and `read_file` (max 200 lines per call) one slice at a time. The file it reads is shown in the
+   editor with the lines highlighted.
+2. **Enforced, not just requested.** `edit_file` is refused for any file the model has not read in this conversation.
+3. **You approve every change.** `edit_file` (shown as a diff), `create_file` and `run_checks` wait for Approve or Decline.
+4. **Bounded.** 16 steps per task. At most 2 nudges when the model says "let me do X" but forgets to call the tool.
+5. **Safe paths.** Everything stays inside the opened folder. Symlink escapes, `..`, `.env`, keys, `.git` and
+   `.secrets` are refused. `run_checks` only runs the project's own `npm` typecheck/check/test script, or `pytest`, with a minimal environment.
+
+## Training data
+
+Every run is saved to `data/sessions/*.jsonl` (your task, each tool call and result, the model's replies, approvals and declines).
+Declined edits and failed checks are the useful negative examples. `data/` is git-ignored. Nothing is trained automatically.
+
+## Limits
+
+- `apply` is exact-text replacement (one match required), not a multi-file patch.
+- Files over 1 MiB, binary files and files over 256 KiB written are refused.
+- The model is small; expect to review its work. Pick another installed model from the dropdown to compare.
