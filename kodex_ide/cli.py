@@ -14,6 +14,7 @@ from typing import Any
 from .agent import Agent, AgentEvent
 from .intelligence import RepositoryIntelligence, invalidate_index
 from .providers import ProviderConfig, ProviderError, create_provider
+from .providers.config import SUPPORTED_PROVIDERS
 from .providers.ollama import DEFAULT_OLLAMA_URL, PROVIDER_ID
 from .safety import PathError, Project
 from .sessions import SessionLog
@@ -25,8 +26,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('project')
     parser.add_argument('task', nargs='?', help='Task for the model. Omit for an interactive prompt.')
     parser.add_argument('--model', default='qwen3:8b')
-    parser.add_argument('--provider', default=PROVIDER_ID, help='Model provider id (Stage 2.1: ollama).')
-    parser.add_argument('--url', default=DEFAULT_OLLAMA_URL, help='Provider base URL (Ollama default 127.0.0.1:11434).')
+    parser.add_argument(
+        '--provider',
+        default=PROVIDER_ID,
+        help=f'Model provider id ({", ".join(sorted(SUPPORTED_PROVIDERS))}).',
+    )
+    parser.add_argument(
+        '--url',
+        default=DEFAULT_OLLAMA_URL,
+        help='Provider base URL (Ollama default 127.0.0.1:11434; KODEX default 127.0.0.1:9931/v1).',
+    )
     parser.add_argument('--context', type=int, default=16384)
     parser.add_argument('--max-steps', type=int, default=16)
     parser.add_argument('--yes', action='store_true', help='Approve edits, new files and checks without asking.')

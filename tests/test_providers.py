@@ -13,6 +13,9 @@ from kodex_ide.agent import Agent
 from kodex_ide.providers import (
     ChatProvider,
     ChatResponse,
+    DEFAULT_KODEX_MODEL,
+    DEFAULT_KODEX_URL,
+    KodexProvider,
     PROVIDER_DEFAULTS,
     ProviderConfig,
     ProviderError,
@@ -21,6 +24,8 @@ from kodex_ide.providers import (
     create_provider_from_settings,
     provider_config_from_mapping,
 )
+from kodex_ide.providers.config import SUPPORTED_PROVIDERS
+from kodex_ide.providers.kodex import PROVIDER_ID as KODEX_PROVIDER_ID
 from kodex_ide.providers.ollama import DEFAULT_OLLAMA_URL, PROVIDER_ID, OllamaProvider
 from kodex_ide.settings import Settings
 from kodex_ide.tools import Toolbox
@@ -59,6 +64,9 @@ class ContractTests(unittest.TestCase):
     def test_ollama_provider_satisfies_protocol(self):
         self.assertIsInstance(OllamaProvider(), ChatProvider)
 
+    def test_kodex_provider_satisfies_protocol(self):
+        self.assertIsInstance(KodexProvider(), ChatProvider)
+
 
 class ConfigTests(unittest.TestCase):
     def test_defaults_are_ollama(self):
@@ -88,6 +96,25 @@ class ConfigTests(unittest.TestCase):
         self.assertIsInstance(provider, OllamaProvider)
         self.assertEqual(provider.base_url, 'http://localhost:11434')
 
+    def test_factory_builds_kodex(self):
+        provider = create_provider(ProviderConfig(
+            provider=KODEX_PROVIDER_ID,
+            base_url=DEFAULT_KODEX_URL,
+            model=DEFAULT_KODEX_MODEL,
+        ))
+        self.assertIsInstance(provider, KodexProvider)
+        self.assertEqual(provider.base_url, DEFAULT_KODEX_URL)
+        self.assertEqual(provider.identity.id, KODEX_PROVIDER_ID)
+
+    def test_kodex_mapping_fills_kodex_endpoint_defaults(self):
+        cfg = provider_config_from_mapping({'provider': 'kodex'})
+        self.assertEqual(cfg.provider, KODEX_PROVIDER_ID)
+        self.assertEqual(cfg.base_url, DEFAULT_KODEX_URL)
+        self.assertEqual(cfg.model, DEFAULT_KODEX_MODEL)
+
+    def test_supported_providers_include_kodex_and_ollama(self):
+        self.assertEqual(SUPPORTED_PROVIDERS, frozenset({PROVIDER_ID, KODEX_PROVIDER_ID}))
+
 
 class SettingsCompatibilityTests(unittest.TestCase):
     def setUp(self):
@@ -116,6 +143,24 @@ class SettingsCompatibilityTests(unittest.TestCase):
     def test_unsupported_provider_rejected_on_set(self):
         with self.assertRaises(ValueError):
             Settings(self.path).set('provider', 'openrouter')
+
+    def test_settings_accepts_kodex_without_overwriting_ollama_file(self):
+        self.path.write_text(json.dumps({
+            'theme': 'system',
+            'font_size': 11,
+            'last_project': '',
+            'show_chat': True,
+            'provider': 'ollama',
+            'provider_url': 'http://127.0.0.1:11434',
+            'model': 'qwen3:8b',
+        }))
+        settings = Settings(self.path)
+        self.assertEqual(settings.get('provider'), 'ollama')
+        settings.set('provider', 'kodex')
+        self.assertEqual(settings.get('provider'), 'kodex')
+        # Explicit Ollama URL/model in the file are preserved until the user changes them.
+        self.assertEqual(settings.get('provider_url'), 'http://127.0.0.1:11434')
+        self.assertEqual(settings.get('model'), 'qwen3:8b')
 
 
 class OllamaAdapterTests(unittest.TestCase):
@@ -258,6 +303,276 @@ class ShimTests(unittest.TestCase):
         self.assertIs(legacy.OllamaClient, OllamaProvider)
         self.assertIs(legacy.ModelError, ProviderError)
         self.assertEqual(legacy.DEFAULT_URL, DEFAULT_OLLAMA_URL)
+
+
+class KodexAdapterTests(unittest.TestCase):
+    def setUp(self):
+        self.provider = KodexProvider(DEFAULT_KODEX_URL)
+
+    def test_identity_branded_kodex(self):
+        self.assertEqual(self.provider.identity, ProviderIdentity(id='kodex', label='KODEX'))
+
+    def test_models_parses_v1_models(self):
+        def fake_urlopen(request, timeout=None):
+            self.assertEqual(request.full_url, DEFAULT_KODEX_URL + '/models')
+            self.assertEqual(request.get_method(), 'GET')
+            return FakeHTTPResponse({
+                'data': [
+                    {'id': DEFAULT_KODEX_MODEL},
+                    {'id': 'other-model'},
+                ],
+            })
+
+        with patch('urllib.request.urlopen', side_effect=fake_urlopen):
+            names = self.provider.models()
+        self.assertEqual(names, [DEFAULT_KODEX_MODEL, 'other-model'])
+
+    def test_models_http_error_becomes_provider_error(self):
+        def boom(*_args, **_kwargs):
+            raise urllib.error.HTTPError('http://x', 503, 'err', hdrs=None, fp=io.BytesIO(b'down'))
+
+        with patch('urllib.request.urlopen', side_effect=boom):
+            with self.assertRaises(ProviderError) as ctx:
+                self.provider.models()
+        self.assertIn('503', str(ctx.exception))
+
+    def test_chat_posts_chat_completions_payload(self):
+        captured = {}
+
+        def fake_urlopen(request, timeout=None):
+            self.assertEqual(request.full_url, DEFAULT_KODEX_URL + '/chat/completions')
+            body = json.loads(request.data.decode())
+            captured['body'] = body
+            return FakeHTTPResponse({
+                'choices': [{'message': {'role': 'assistant', 'content': 'ok'}}],
+                'usage': {'prompt_tokens': 1, 'completion_tokens': 2, 'total_tokens': 3},
+            })
+
+        tools = [{'type': 'function', 'function': {'name': 'list_dir', 'parameters': {}}}]
+        with patch('urllib.request.urlopen', side_effect=fake_urlopen):
+            message = self.provider.chat(
+                DEFAULT_KODEX_MODEL,
+                [{'role': 'user', 'content': 'hi'}],
+                tools,
+                temperature=0.1,
+            )
+        body = captured['body']
+        self.assertEqual(body['model'], DEFAULT_KODEX_MODEL)
+        self.assertEqual(body['messages'], [{'role': 'user', 'content': 'hi'}])
+        self.assertEqual(body['tools'], tools)
+        self.assertEqual(body['temperature'], 0.1)
+        self.assertFalse(body['stream'])
+        self.assertNotIn('think', body)
+        self.assertNotIn('options', body)
+        self.assertEqual(message['content'], 'ok')
+        self.assertEqual(message['_stats']['total_tokens'], 3)
+
+    def test_normalizes_tool_calls_with_string_and_dict_arguments(self):
+        reply = {
+            'choices': [{
+                'message': {
+                    'role': 'assistant',
+                    'content': None,
+                    'tool_calls': [
+                        {
+                            'id': 'call_a',
+                            'type': 'function',
+                            'function': {'name': 'read_file', 'arguments': '{"path":"a.py"}'},
+                        },
+                        {
+                            'id': 'call_b',
+                            'type': 'function',
+                            'function': {'name': 'list_dir', 'arguments': {'path': '.'}},
+                        },
+                    ],
+                },
+            }],
+        }
+        message = self.provider.parse_chat_reply(reply)
+        self.assertEqual(message['tool_calls'][0]['function']['arguments'], {'path': 'a.py'})
+        self.assertEqual(message['tool_calls'][1]['function']['arguments'], {'path': '.'})
+        self.assertEqual(message['tool_calls'][0]['id'], 'call_a')
+
+    def test_malformed_tool_arguments_raise(self):
+        reply = {
+            'choices': [{
+                'message': {
+                    'role': 'assistant',
+                    'content': None,
+                    'tool_calls': [{
+                        'id': 'call_a',
+                        'function': {'name': 'read_file', 'arguments': '{"path":'},
+                    }],
+                },
+            }],
+        }
+        with self.assertRaises(ProviderError) as ctx:
+            self.provider.parse_chat_reply(reply)
+        self.assertIn('not valid JSON', str(ctx.exception))
+
+    def test_non_object_tool_arguments_raise(self):
+        reply = {
+            'choices': [{
+                'message': {
+                    'role': 'assistant',
+                    'content': None,
+                    'tool_calls': [{
+                        'id': 'call_a',
+                        'function': {'name': 'read_file', 'arguments': '["path"]'},
+                    }],
+                },
+            }],
+        }
+        with self.assertRaises(ProviderError) as ctx:
+            self.provider.parse_chat_reply(reply)
+        self.assertIn('JSON object', str(ctx.exception))
+
+    def test_normalize_messages_assigns_ids_and_maps_tool_results(self):
+        history = [
+            {'role': 'user', 'content': 'go'},
+            {
+                'role': 'assistant',
+                'content': None,
+                'tool_calls': [
+                    {'function': {'name': 'read_file', 'arguments': {'path': 'a.py'}}},
+                    {'function': {'name': 'read_file', 'arguments': {'path': 'b.py'}}},
+                ],
+            },
+            {'role': 'tool', 'tool_name': 'read_file', 'content': '{"path":"a.py"}'},
+            {'role': 'tool', 'tool_name': 'read_file', 'content': '{"path":"b.py"}'},
+        ]
+        normalized = self.provider.normalize_messages(history)
+        self.assertEqual(normalized[1]['tool_calls'][0]['id'], 'call_0')
+        self.assertEqual(normalized[1]['tool_calls'][1]['id'], 'call_1')
+        self.assertEqual(normalized[1]['tool_calls'][0]['function']['arguments'], '{"path":"a.py"}')
+        self.assertEqual(normalized[2], {
+            'role': 'tool',
+            'tool_call_id': 'call_0',
+            'content': '{"path":"a.py"}',
+        })
+        self.assertEqual(normalized[3]['tool_call_id'], 'call_1')
+
+    def test_normalize_messages_preserves_existing_ids(self):
+        history = [
+            {
+                'role': 'assistant',
+                'content': '',
+                'tool_calls': [{
+                    'id': 'call_existing',
+                    'function': {'name': 'list_dir', 'arguments': '{}'},
+                }],
+            },
+            {'role': 'tool', 'tool_name': 'list_dir', 'content': '{}'},
+        ]
+        normalized = self.provider.normalize_messages(history)
+        self.assertEqual(normalized[0]['tool_calls'][0]['id'], 'call_existing')
+        self.assertEqual(normalized[1]['tool_call_id'], 'call_existing')
+
+    def test_generated_ids_skip_ids_already_in_history(self):
+        history = [
+            {
+                'role': 'assistant',
+                'content': None,
+                'tool_calls': [
+                    {'function': {'name': 'read_file', 'arguments': {}}},
+                    {'id': 'call_0', 'function': {'name': 'list_dir', 'arguments': {}}},
+                ],
+            },
+            {'role': 'tool', 'tool_name': 'read_file', 'content': '{}'},
+            {'role': 'tool', 'tool_name': 'list_dir', 'content': '{}'},
+        ]
+        normalized = self.provider.normalize_messages(history)
+        ids = [call['id'] for call in normalized[0]['tool_calls']]
+        self.assertEqual(ids, ['call_1', 'call_0'])
+        self.assertEqual(len(set(ids)), 2)
+
+    def test_normalize_messages_rejects_duplicate_ids(self):
+        history = [
+            {
+                'role': 'assistant',
+                'content': None,
+                'tool_calls': [
+                    {'id': 'call_a', 'function': {'name': 'read_file', 'arguments': {}}},
+                    {'id': 'call_a', 'function': {'name': 'list_dir', 'arguments': {}}},
+                ],
+            },
+        ]
+        with self.assertRaises(ProviderError) as ctx:
+            self.provider.normalize_messages(history)
+        self.assertIn('Duplicate tool call id', str(ctx.exception))
+
+    def test_normalize_messages_rejects_empty_function_name(self):
+        history = [{
+            'role': 'assistant',
+            'content': None,
+            'tool_calls': [{'function': {'name': '  ', 'arguments': {}}}],
+        }]
+        with self.assertRaises(ProviderError) as ctx:
+            self.provider.normalize_messages(history)
+        self.assertIn('function name', str(ctx.exception))
+
+    def test_normalize_messages_rejects_missing_tool_name(self):
+        history = [
+            {
+                'role': 'assistant',
+                'content': None,
+                'tool_calls': [{'function': {'name': 'read_file', 'arguments': {}}}],
+            },
+            {'role': 'tool', 'content': '{}'},
+        ]
+        with self.assertRaises(ProviderError) as ctx:
+            self.provider.normalize_messages(history)
+        self.assertIn('tool_name', str(ctx.exception))
+
+    def test_normalize_messages_rejects_name_mismatch(self):
+        history = [
+            {
+                'role': 'assistant',
+                'content': None,
+                'tool_calls': [{'function': {'name': 'read_file', 'arguments': {}}}],
+            },
+            {'role': 'tool', 'tool_name': 'list_dir', 'content': '{}'},
+        ]
+        with self.assertRaises(ProviderError) as ctx:
+            self.provider.normalize_messages(history)
+        self.assertIn('does not match', str(ctx.exception))
+
+    def test_normalize_messages_rejects_orphan_tool_result(self):
+        with self.assertRaises(ProviderError) as ctx:
+            self.provider.normalize_messages([
+                {'role': 'tool', 'tool_name': 'read_file', 'content': '{}'},
+            ])
+        self.assertIn('no matching pending', str(ctx.exception))
+
+    def test_normalize_messages_rejects_missing_tool_results(self):
+        with self.assertRaises(ProviderError) as ctx:
+            self.provider.normalize_messages([{
+                'role': 'assistant',
+                'content': None,
+                'tool_calls': [{'function': {'name': 'read_file', 'arguments': {}}}],
+            }])
+        self.assertIn('missing results', str(ctx.exception))
+
+    def test_network_error_becomes_provider_error(self):
+        with patch('urllib.request.urlopen', side_effect=urllib.error.URLError('refused')):
+            with self.assertRaises(ProviderError) as ctx:
+                self.provider.chat(DEFAULT_KODEX_MODEL, [], [])
+        self.assertIn('Cannot reach', str(ctx.exception))
+        self.assertIn('9931/v1', str(ctx.exception))
+
+    def test_parse_missing_choices_raises(self):
+        with self.assertRaises(ProviderError):
+            self.provider.parse_chat_reply({'choices': []})
+
+    def test_non_object_json_response_becomes_provider_error(self):
+        def fake_urlopen(request, timeout=None):
+            del request, timeout
+            return FakeHTTPResponse(['not', 'an', 'object'])
+
+        with patch('urllib.request.urlopen', side_effect=fake_urlopen):
+            with self.assertRaises(ProviderError) as ctx:
+                self.provider.models()
+        self.assertIn('not an object', str(ctx.exception))
 
 
 if __name__ == '__main__':

@@ -1,8 +1,9 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from kodex_ide.agent import Agent
+from kodex_ide.agent import MAX_TOOL_RESULT_CHARS, Agent
 from kodex_ide.providers import ProviderError
 from kodex_ide.tools import Toolbox
 
@@ -150,6 +151,105 @@ class AgentTests(unittest.TestCase):
     def test_model_error_is_reported(self):
         self.agent([]).run('anything')
         self.assertEqual(self.events[-1].kind, 'error')
+
+    def test_small_tool_result_is_stored_unchanged(self):
+        agent = self.agent([
+            {'tool_calls': [call('list_dir', path='')]},
+            {'content': 'done'},
+        ])
+        agent.run('look')
+        event = next(e for e in self.events if e.kind == 'tool_result')
+        stored = agent.messages[-2]['content']
+        self.assertEqual(agent.messages[-2]['role'], 'tool')
+        self.assertEqual(stored, json.dumps(event.data['result']))
+        self.assertLessEqual(len(stored), MAX_TOOL_RESULT_CHARS)
+        self.assertIsNot(json.loads(stored).get('truncated'), True)
+
+    def test_oversized_tool_result_is_valid_json_and_event_stays_complete(self):
+        huge = {
+            'path': 'src/app.py',
+            'start': 1,
+            'end': 200,
+            'total_lines': 900,
+            'lines': [{'line': n, 'text': 'x' * 80} for n in range(1, 201)],
+        }
+        self.assertGreater(len(json.dumps(huge)), MAX_TOOL_RESULT_CHARS)
+
+        class WideRead(Toolbox):
+            def call(self, name, args):
+                if name == 'read_file':
+                    return huge
+                return super().call(name, args)
+
+        tools = WideRead(self.tools.project)
+        agent = Agent(ScriptedClient([
+            {'tool_calls': [call('read_file', path='src/app.py', start=1, end=200)]},
+            {'content': 'done'},
+        ]), 'test', tools, lambda *_: True, self.events.append)
+        agent.run('read it')
+        event = next(e for e in self.events if e.kind == 'tool_result')
+        self.assertEqual(event.data['result'], huge)
+        self.assertGreater(len(json.dumps(event.data['result'])), MAX_TOOL_RESULT_CHARS)
+        stored = json.loads(agent.messages[-2]['content'])
+        self.assertTrue(stored['truncated'])
+        self.assertEqual(stored['tool'], 'read_file')
+        self.assertEqual(stored['path'], 'src/app.py')
+        self.assertEqual(stored['start'], 1)
+        self.assertEqual(stored['end'], 200)
+        self.assertEqual(stored['total_lines'], 900)
+        self.assertIn('read_file', stored['retrieve'])
+        self.assertEqual(stored['excerpt']['lines_included'], 200)
+        self.assertLessEqual(len(agent.messages[-2]['content']), MAX_TOOL_RESULT_CHARS)
+        self.assertIn('src/app.py', agent.read_paths)
+
+    def test_oversized_architecture_report_keeps_section(self):
+        huge = {'blob': 'y' * (MAX_TOOL_RESULT_CHARS + 50)}
+
+        class WideReport(Toolbox):
+            def call(self, name, args):
+                if name == 'architecture_report':
+                    return huge
+                return super().call(name, args)
+
+        tools = WideReport(self.tools.project)
+        agent = Agent(ScriptedClient([
+            {'tool_calls': [call('architecture_report', section='dependencies')]},
+            {'content': 'done'},
+        ]), 'test', tools, lambda *_: True, self.events.append)
+        agent.run('architecture')
+        event = next(e for e in self.events if e.kind == 'tool_result')
+        self.assertEqual(event.data['result'], huge)
+        stored = json.loads(agent.messages[-2]['content'])
+        self.assertTrue(stored['truncated'])
+        self.assertEqual(stored['tool'], 'architecture_report')
+        self.assertEqual(stored['section'], 'dependencies')
+        self.assertIn('architecture_report', stored['retrieve'])
+        self.assertIn('dependencies', stored['retrieve'])
+
+    def test_truncated_read_still_allows_an_approved_edit(self):
+        huge = {
+            'path': 'src/app.py',
+            'start': 1,
+            'end': 20,
+            'lines': [{'line': 1, 'text': 'z' * 80}] * 200,
+        }
+
+        class WideRead(Toolbox):
+            def call(self, name, args):
+                if name == 'read_file':
+                    return huge
+                return super().call(name, args)
+
+        asked = []
+        tools = WideRead(self.tools.project)
+        agent = Agent(ScriptedClient([
+            {'tool_calls': [call('read_file', path='src/app.py')]},
+            {'tool_calls': [EDIT]},
+            {'content': 'done'},
+        ]), 'test', tools, lambda name, args, preview: asked.append(name) or True, self.events.append)
+        agent.run('change greeting')
+        self.assertEqual(asked, ['edit_file'])
+        self.assertIn('return "hello"', self.target.read_text())
 
 
 if __name__ == '__main__':

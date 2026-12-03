@@ -6,15 +6,15 @@ import os
 from pathlib import Path
 from typing import Any
 
-from .providers.config import PROVIDER_DEFAULTS
-from .providers.ollama import DEFAULT_OLLAMA_URL, PROVIDER_ID
+from .providers.config import PROVIDER_DEFAULTS, SUPPORTED_PROVIDERS
+from .providers.ollama import DEFAULT_OLLAMA_URL
 
 DEFAULTS: dict[str, Any] = {
     'theme': 'system',
     'font_size': 11,
     'last_project': '',
     'show_chat': True,
-    # Provider selection (Stage 2.1: ollama only). Missing keys in old settings.json keep these defaults.
+    # Provider selection. Missing keys in old settings.json keep these defaults (still Ollama).
     'provider': PROVIDER_DEFAULTS['provider'],
     'provider_url': PROVIDER_DEFAULTS['provider_url'],
     'model': PROVIDER_DEFAULTS['model'],
@@ -61,7 +61,7 @@ class Settings:
             raise KeyError(key)
         if key == 'font_size':
             value = max(FONT_MIN, min(FONT_MAX, int(value)))
-        if key == 'provider' and value not in {PROVIDER_ID}:
+        if key == 'provider' and value not in SUPPORTED_PROVIDERS:
             raise ValueError(f'Unsupported provider {value!r}')
         if key == 'provider_url':
             value = str(value).rstrip('/') or DEFAULT_OLLAMA_URL

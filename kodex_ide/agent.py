@@ -31,13 +31,109 @@ EDIT_TOOLS = ('edit_file',)
 INTENT_MARKERS = ('let me ', "i'll ", 'i will ', 'i am going to ', "i'm going to ", 'next, i', 'now i ', 'now, i ')
 NUDGE = 'You said you would take an action but did not call a tool. Call the tool now. If you are finished, say so plainly and do not announce further actions.'
 MAX_NUDGES = 2
-
+# Tool messages must stay valid JSON. This is a character budget, not a token budget.
+MAX_TOOL_RESULT_CHARS = 12000
+_EXCERPT_CHARS = 400
+INPUT_CONTEXT_RATIO = 0.625
+CHARS_PER_TOKEN_ESTIMATE = 3
+REQUEST_OVERHEAD_TOKENS = 128
 
 def announces_action(text: str) -> bool:
     tail = text.strip().lower()[-240:]
     tail = tail.replace('let me know', '').replace('i will be happy', '').replace("i'll be happy", '')
     return any(marker in tail for marker in INTENT_MARKERS) and not tail.strip().endswith('?')
 
+
+def _request_tokens(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
+    """Estimate request tokens, including tool definitions."""
+    payload = {'messages': messages, 'tools': tools}
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
+    return len(serialized) // CHARS_PER_TOKEN_ESTIMATE + REQUEST_OVERHEAD_TOKENS
+
+
+def _message_groups(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
+    """Keep assistant tool calls and their results together."""
+    groups: list[list[dict[str, Any]]] = []
+    index = 0
+
+    while index < len(messages):
+        message = messages[index]
+        calls = message.get('tool_calls') if message.get('role') == 'assistant' else None
+
+        if isinstance(calls, list) and calls:
+            group = [message]
+            expected = len(calls)
+            cursor = index + 1
+
+            while (
+                cursor < len(messages)
+                and len(group) - 1 < expected
+                and messages[cursor].get('role') == 'tool'
+            ):
+                group.append(messages[cursor])
+                cursor += 1
+
+            if len(group) - 1 == expected:
+                groups.append(group)
+
+            index = cursor
+            continue
+
+        if message.get('role') != 'tool':
+            groups.append([message])
+
+        index += 1
+
+    return groups
+
+
+def compact_messages(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]],
+    context_limit: int,
+) -> list[dict[str, Any]]:
+    """Keep recent conversation history within the provider's input budget."""
+    if not messages:
+        return []
+
+    system = messages[:1] if messages[0].get('role') == 'system' else []
+    history = messages[len(system):]
+    groups = _message_groups(history)
+
+    latest_user_index = next(
+        (
+            index for index in range(len(groups) - 1, -1, -1)
+            if any(message.get('role') == 'user' for message in groups[index])
+        ),
+        None,
+    )
+
+    if latest_user_index is None:
+        return messages
+
+    budget = int(context_limit * INPUT_CONTEXT_RATIO)
+    selected = {latest_user_index}
+
+    def build_request() -> list[dict[str, Any]]:
+        result = list(system)
+        for index, group in enumerate(groups):
+            if index in selected:
+                result.extend(group)
+        return result
+
+
+    if _request_tokens(build_request(), tools) > budget:
+        return build_request()
+
+    for index in range(len(groups) - 1, -1, -1):
+        if index in selected:
+            continue
+
+        selected.add(index)
+        if _request_tokens(build_request(), tools) > budget:
+            selected.remove(index)
+
+    return build_request()
 
 @dataclass
 class AgentEvent:
@@ -139,4 +235,95 @@ class Agent:
         if name == 'create_file' and 'error' not in result:
             self.read_paths.add(str(result.get('created', '')))
         self._emit('tool_result', name, result=result)
-        self.messages.append({'role': 'tool', 'tool_name': name, 'content': json.dumps(result)[:12000]})
+        self.messages.append({'role': 'tool', 'tool_name': name, 'content': encode_tool_result(name, args, result)})
+
+
+def encode_tool_result(name: str, args: Any, result: dict[str, Any]) -> str:
+    """Serialize a tool result for the model. Oversized results become a valid JSON stub."""
+    encoded = json.dumps(result)
+    if len(encoded) <= MAX_TOOL_RESULT_CHARS:
+        return encoded
+    payload: dict[str, Any] = {
+        'truncated': True,
+        'tool': name,
+        'excerpt': _tool_excerpt(result, encoded),
+        'retrieve': _retrieve_hint(name, args, result),
+    }
+    payload.update(_retrieval_fields(name, args, result))
+    stub = json.dumps(payload)
+    if len(stub) <= MAX_TOOL_RESULT_CHARS:
+        return stub
+    payload['excerpt'] = {'prefix': encoded[:_EXCERPT_CHARS]}
+    return json.dumps(payload)
+
+
+def _retrieval_fields(name: str, args: Any, result: dict[str, Any]) -> dict[str, Any]:
+    """Path, range, and section the model can pass back to an existing tool."""
+    fields: dict[str, Any] = {}
+    path = result.get('path')
+    if not path and isinstance(args, dict):
+        path = args.get('path')
+    if path:
+        fields['path'] = str(path)[:500]
+    for key in ('start', 'end', 'total_lines'):
+        if key in result:
+            fields[key] = result[key]
+    if isinstance(args, dict):
+        if 'start' not in fields and args.get('start') not in (None, ''):
+            fields['start'] = args.get('start')
+        if 'end' not in fields and args.get('end') not in (None, ''):
+            fields['end'] = args.get('end')
+        if name == 'architecture_report':
+            fields['section'] = str(args.get('section') or 'all')[:80]
+        query = result.get('query') or args.get('query')
+        if query:
+            fields['query'] = str(query)[:200]
+    return fields
+
+
+def _retrieve_hint(name: str, args: Any, result: dict[str, Any]) -> str:
+    info = _retrieval_fields(name, args, result)
+    path = info.get('path', '')
+    if name == 'read_file':
+        start = info.get('start', 1)
+        end = info.get('end', start)
+        span = f'lines {start}-{end}'
+        if info.get('total_lines'):
+            span += f' of {info["total_lines"]}'
+        return f'Call read_file with path {path!r}, start, and end to page through the file. This result covered {span}.'
+    if name == 'architecture_report':
+        section = info.get('section', 'all')
+        return (
+            f'This {section} architecture report was too large to include. '
+            'Call architecture_report with one section: overview, stack, entrypoints, modules, '
+            'dependencies, data_flow, testing, observations, limitations, or mermaid.'
+        )
+    if name == 'project_overview':
+        return 'Call architecture_report with one section, or read_file on a path from the overview.'
+    if name == 'search_code':
+        return f'Call search_code again with query {info.get("query", "")!r} and a narrower path.'
+    if name == 'list_dir':
+        return f'Call list_dir with a narrower path than {path!r}.'
+    return f'Call {name} again with narrower arguments. The original result is still available in the session.'
+
+
+def _tool_excerpt(result: dict[str, Any], encoded: str) -> dict[str, Any]:
+    lines = result.get('lines')
+    if isinstance(lines, list) and lines:
+        sample = []
+        for line in lines[:3]:
+            if isinstance(line, dict):
+                sample.append({'line': line.get('line'), 'text': str(line.get('text', ''))[:180]})
+            else:
+                sample.append(str(line)[:180])
+        return {'lines_included': len(lines), 'first_lines': sample}
+    matches = result.get('matches')
+    if isinstance(matches, list) and matches:
+        sample = []
+        for match in matches[:3]:
+            if isinstance(match, dict):
+                sample.append({'path': match.get('path'), 'line': match.get('line'), 'text': str(match.get('text', ''))[:180]})
+            else:
+                sample.append(str(match)[:180])
+        return {'match_count': len(matches), 'first_matches': sample}
+    return {'prefix': encoded[:_EXCERPT_CHARS]}
