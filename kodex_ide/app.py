@@ -18,7 +18,7 @@ from .app_jump import JumpActions  # noqa: E402
 from .app_project import ProjectActions  # noqa: E402
 from .controller import Controller  # noqa: E402
 from .documents import Documents  # noqa: E402
-from .ollama import DEFAULT_URL, ModelError, OllamaClient  # noqa: E402
+from .providers import ProviderError, create_provider_from_settings  # noqa: E402
 from .safety import Project  # noqa: E402
 from .settings import Settings  # noqa: E402
 from .ui_chat import ChatPanel  # noqa: E402
@@ -27,7 +27,6 @@ from .ui_menu import AppearanceMenu  # noqa: E402
 from .ui_status import StatusBar  # noqa: E402
 from .ui_tree import FileTree  # noqa: E402
 
-DEFAULT_MODEL = 'qwen3:8b'
 APP_ID = 'dev.kodex.ide'
 ICON_DIR = Path(__file__).resolve().parent.parent / 'assets' / 'icons'
 
@@ -46,14 +45,18 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
         self.settings = settings or Settings()
         ui_theme.install(self.settings)
         use_app_icon()
-        self.client = OllamaClient(DEFAULT_URL)
+        self.provider = create_provider_from_settings(self.settings.provider_values())
+        self.client = self.provider  # compatibility alias
         self.project: Project | None = None
         self.docs: Documents | None = None
         self.status = StatusBar()
         self.tree = FileTree(self.open_file)
         self.editor = Editor(self.status.say, self.dirty_changed, self.cursor_moved, self.tab_changed)
         self.chat = ChatPanel(lambda text: self.controller.send(text), lambda: self.controller.stop(), lambda: self.controller.new_conversation())
-        self.controller = Controller(self.client, self.chat, self.open_file, self.reload_tree, self.edit_guard, self.assistant_edited)
+        self.controller = Controller(
+            self.provider, self.chat, self.open_file, self.reload_tree, self.edit_guard, self.assistant_edited,
+            model=str(self.settings.get('model')),
+        )
         self.title_widget = Adw.WindowTitle(title='KODEX IDE', subtitle='No project open')
         self.menu = AppearanceMenu(self.choose_theme, self.change_font)
         self.set_content(self._layout())
@@ -79,7 +82,7 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
         open_button = Gtk.Button(label='Open Folder', tooltip_text='Open a project folder (Ctrl+O)')
         open_button.connect('clicked', lambda *_: self.choose_folder())
         header.pack_start(open_button)
-        self.model_dropdown = Gtk.DropDown.new_from_strings([DEFAULT_MODEL])
+        self.model_dropdown = Gtk.DropDown.new_from_strings([str(self.settings.get('model'))])
         self.model_dropdown.connect('notify::selected', self._model_changed)
         header.pack_end(self.model_dropdown)
         header.pack_end(self.menu)
@@ -93,8 +96,8 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
     def _refresh_models(self) -> None:
         def work() -> None:
             try:
-                names = self.client.models()
-            except ModelError as error:
+                names = self.provider.models()
+            except ProviderError as error:
                 GLib.idle_add(self.status.say, str(error))
                 return
             GLib.idle_add(self._set_models, names)
@@ -104,14 +107,20 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
     def _set_models(self, names: list[str]) -> bool:
         if names:
             self.model_dropdown.set_model(Gtk.StringList.new(names))
-            if DEFAULT_MODEL in names:
-                self.model_dropdown.set_selected(names.index(DEFAULT_MODEL))
+            preferred = str(self.settings.get('model'))
+            if preferred in names:
+                self.model_dropdown.set_selected(names.index(preferred))
         return False
 
     def _model_changed(self, *_args: Any) -> None:
         item = self.model_dropdown.get_selected_item()
         if item is not None:
-            self.controller.set_model(item.get_string())
+            model = item.get_string()
+            self.controller.set_model(model)
+            try:
+                self.settings.set('model', model)
+            except (KeyError, ValueError, TypeError):
+                pass
 
 
 class Application(Adw.Application):

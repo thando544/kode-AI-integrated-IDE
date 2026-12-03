@@ -9,7 +9,7 @@ from typing import Any
 
 from ..safety import SKIP_DIRS, Project, is_secret_name
 from .cache import fingerprint
-from .classify import classify_file
+from .classify import classify_file, evidence_scope
 from .types import FileRecord
 
 DEFAULT_SCAN_LIMIT = 20_000
@@ -79,7 +79,7 @@ def scan_repository(
                 rel = project.rel(current_path / name)
                 record = FileRecord(
                     path=rel, kind='secret', language=None, bytes=0, mtime_ns=0,
-                    fingerprint='secret', skipped_reason='secret_name',
+                    fingerprint='secret', scope='unknown', skipped_reason='secret_name',
                 )
                 result.files.append(record)
                 kind_counts['secret'] += 1
@@ -111,7 +111,8 @@ def scan_repository(
             fp = fingerprint(path, stat.st_size, stat.st_mtime_ns)
             record = FileRecord(
                 path=rel, kind=kind, language=language, bytes=stat.st_size,
-                mtime_ns=stat.st_mtime_ns, fingerprint=fp, skipped_reason=skipped_reason,
+                mtime_ns=stat.st_mtime_ns, fingerprint=fp, scope=evidence_scope(rel, kind),
+                skipped_reason=skipped_reason,
             )
             result.files.append(record)
             kind_counts[kind] += 1

@@ -8,7 +8,7 @@ from ..safety import Project
 from .architecture import analyse_architecture
 from .cache import ContentCache
 from .deps import import_relationships, package_dependencies
-from .entrypoints import discover_entrypoints
+from .entrypoints import discover_entrypoints, discover_startup_relationships
 from .manifests import discover_manifests, summarize_stack
 from .report import build_report, observation_from_parts, relationships_to_dicts, render_text_report
 from .scanner import ScanResult, files_of_kind, scan_repository
@@ -83,10 +83,12 @@ class RepositoryIntelligence:
                 {
                     'title': item.get('title'),
                     'status': item.get('status'),
+                    'evidence_scope': item.get('evidence_scope'),
                     'path': (item.get('evidence') or [{}])[0].get('path'),
                     'line': (item.get('evidence') or [{}])[0].get('start_line'),
                 }
                 for item in entrypoints[:12]
+                if item.get('evidence_scope', 'production') == 'production'
             ],
             'manifest_paths': stack.get('manifest_paths') or [],
             'testing': {
@@ -108,6 +110,7 @@ class RepositoryIntelligence:
         manifests = discover_manifests(scan, self.cache)
         stack = summarize_stack(manifests, scan.languages)
         entrypoints = discover_entrypoints(scan, self.cache, manifests)
+        startup = discover_startup_relationships(scan, self.cache, entrypoints)
         imports = import_relationships(scan, self.cache)
         architecture = analyse_architecture(scan, self.cache)
         testing = self._testing(scan, manifests)
@@ -135,6 +138,7 @@ class RepositoryIntelligence:
             },
             'technology_stack': stack,
             'entrypoints': [item.to_dict() for item in entrypoints],
+            'startup_relationships': relationships_to_dicts(startup),
             'module_map': modules,
             'dependency_map': {
                 'packages': package_dependencies(manifests),
@@ -147,6 +151,8 @@ class RepositoryIntelligence:
                 'Analysis is read-only and does not execute project code.',
                 'Secret and blocked paths are excluded by safety.Project.resolve.',
                 'Large or binary files are classified but not content-scanned.',
+                'Findings are scoped (production/test/fixture/documentation/tooling); scopes are never upgraded.',
+                'Architecture diagrams only draw edges from discovered relationships.',
             ],
             'cache_stats': self.cache.stats(),
             'index_meta': {
@@ -168,6 +174,7 @@ class RepositoryIntelligence:
                     'language': record.language,
                     'status': 'verified',
                     'bytes': record.bytes,
+                    'evidence_scope': record.scope,
                 })
             elif record.kind == 'source' and record.path.count('/') <= 2:
                 important.append({
@@ -176,9 +183,9 @@ class RepositoryIntelligence:
                     'language': record.language,
                     'status': 'inferred',
                     'bytes': record.bytes,
+                    'evidence_scope': record.scope,
                     'note': 'Top-level/near-root source module candidate',
                 })
-        # Always include a sample of source roots by first path segment.
         return important[:120]
 
     def _testing(self, scan: ScanResult, manifests: list) -> dict[str, Any]:
@@ -224,61 +231,90 @@ class RepositoryIntelligence:
 
     def _observations(self, scan, stack, entrypoints, architecture, testing) -> list[dict[str, Any]]:
         observations = []
-        if not entrypoints:
+        production_entries = [item for item in entrypoints if item.evidence_scope == 'production']
+        if not production_entries:
             observations.append(observation_from_parts(
-                'No verified entry point',
-                'No application entry point could be verified from manifests or source patterns.',
+                'No verified production entry point',
+                'No application entry point could be verified from production manifests or source patterns.',
                 'unknown',
+                evidence_scope='unknown',
+                detection_method='observation',
             ))
-        elif all(item.status != 'verified' for item in entrypoints):
+        elif all(item.status != 'verified' for item in production_entries):
             observations.append(observation_from_parts(
-                'Entry points are inferred only',
+                'Production entry points are inferred only',
                 'Entry points were inferred from conventions; confirm before relying on them.',
                 'inferred',
-                entrypoints,
+                production_entries,
+                evidence_scope='production',
+                detection_method='observation',
             ))
         if not stack.get('frameworks'):
             observations.append(observation_from_parts(
-                'No framework dependency verified',
-                'No known web/app framework was found in manifests.',
+                'No production framework dependency verified',
+                'No known web/app framework was found in production-scoped manifests.',
                 'unknown',
+                evidence_scope='unknown',
+                detection_method='observation',
             ))
         if testing.get('test_file_count', 0) == 0:
             observations.append(observation_from_parts(
                 'No test files classified',
                 'No files matched test path/name heuristics.',
                 'unknown',
+                evidence_scope='test',
+                detection_method='observation',
             ))
         if scan.truncated:
             observations.append(observation_from_parts(
                 'Scan truncated',
                 'File scan hit the configured limit; some files were not indexed.',
                 'verified',
+                evidence_scope='production',
+                detection_method='observation',
             ))
         routes = architecture.get('routes') or []
+        non_prod_routes = architecture.get('routes_non_production') or []
         if routes:
             observations.append(observation_from_parts(
-                'HTTP routes detected',
-                f'{len(routes)} route registration(s) found with textual evidence.',
+                'Production HTTP routes detected',
+                f'{len(routes)} production route registration(s) found with textual evidence.',
                 'verified',
                 routes,
+                evidence_scope='production',
+                detection_method='observation',
             ))
             for route in routes[:20]:
                 observations.append(route)
         else:
             observations.append(observation_from_parts(
-                'No HTTP routes verified',
-                'No route registration patterns matched in scanned sources.',
+                'No production HTTP routes verified',
+                'No route registration patterns matched in production sources.',
                 'unknown',
+                evidence_scope='production',
+                detection_method='observation',
+            ))
+        if non_prod_routes:
+            observations.append(observation_from_parts(
+                'Non-production HTTP routes retained separately',
+                f'{len(non_prod_routes)} route(s) found in test/fixture/other scopes; not treated as app routes.',
+                'verified',
+                non_prod_routes[:8],
+                evidence_scope='test',
+                detection_method='observation',
             ))
         for component in (architecture.get('components') or [])[:30]:
+            if component.get('evidence_scope') != 'production':
+                continue
             if component.get('category') in {'controller', 'service', 'repository', 'worker', 'integration'}:
                 observations.append(component)
         if not architecture.get('data_flow'):
             observations.append(observation_from_parts(
-                'No database interactions verified',
-                'No ORM/SQL client usage matched known patterns in scanned sources.',
+                'No production database interactions verified',
+                'No ORM/SQL client usage matched known patterns in production sources.',
                 'unknown',
+                evidence_scope='production',
+                detection_method='observation',
             ))
         return observations
 

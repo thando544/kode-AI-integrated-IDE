@@ -1,9 +1,10 @@
 """Deterministic language and file-kind classification from names and paths."""
 from __future__ import annotations
 
+import re
 from pathlib import PurePosixPath
 
-from .types import FileKind
+from .types import EvidenceScope, FileKind
 
 LANGUAGES: dict[str, str] = {
     '.py': 'Python', '.pyi': 'Python', '.ts': 'TypeScript', '.tsx': 'TypeScript',
@@ -69,6 +70,11 @@ MIGRATION_DIR_PARTS = frozenset({'migrations', 'migrate', 'alembic', 'flyway', '
 GENERATED_DIR_PARTS = frozenset({'generated', 'gen', '__generated__', 'dist', 'build', 'out', 'target', 'coverage'})
 
 
+_META_LINE = re.compile(
+    r"""(?:re\.compile\s*\(|Pattern\s*\[|^\s*[A-Z_]*(?:PATTERN|PATTERNS|SIGNAL|ROUTE)s?\s*=)"""
+)
+
+
 def language_for(path: str) -> str | None:
     name = PurePosixPath(path).name.lower()
     lower = path.lower()
@@ -97,11 +103,12 @@ def classify_file(path: str, *, is_secret: bool = False, is_binary_hint: bool = 
         return 'generated', language
     if lower_name in MANIFEST_NAMES or lower_name.endswith('.lock'):
         return 'manifest', language or 'JSON'
-    if lower_name in DOC_NAMES or pure.suffix.lower() in {'.md', '.rst', '.adoc'} and (
-        'doc' in parts or 'docs' in parts or lower_name.startswith('readme')
+    # Documentation before test-dir heuristics so benchmark markdown is not scanned as code.
+    if (
+        lower_name in DOC_NAMES
+        or lower_name.startswith('readme')
+        or pure.suffix.lower() in {'.md', '.rst', '.adoc'}
     ):
-        return 'documentation', language or 'Markdown'
-    if lower_name in DOC_NAMES:
         return 'documentation', language or 'Markdown'
     if lower_name in DEPLOY_NAMES or 'deploy' in parts or 'k8s' in parts or 'helm' in parts or '.github' in parts:
         if lower_name.endswith(('.yml', '.yaml')) or lower_name in DEPLOY_NAMES or 'workflows' in parts:
@@ -112,6 +119,13 @@ def classify_file(path: str, *, is_secret: bool = False, is_binary_hint: bool = 
         return 'config', language
     if any(part in MIGRATION_DIR_PARTS for part in parts) or 'migration' in lower_name:
         return 'migration', language
+    if (
+        'fixture' in lower_name
+        or 'fixtures' in parts
+        or lower_name.endswith('_fixtures.py')
+        or lower_name.endswith('_fixture.py')
+    ):
+        return 'test', language
     if (
         any(part in TEST_DIR_PARTS for part in parts)
         or lower_name.startswith('test_')
@@ -126,6 +140,57 @@ def classify_file(path: str, *, is_secret: bool = False, is_binary_hint: bool = 
         'Ruby', 'PHP', 'Swift', 'SQL', 'Shell',
     } or pure.suffix.lower() in {'.h', '.hpp'}:
         return 'source', language
-    if lower_name.startswith('readme'):
-        return 'documentation', language or 'Markdown'
     return 'other', language
+
+
+def evidence_scope(path: str, kind: FileKind | None = None) -> EvidenceScope:
+    """Classify where a path sits for evidence purposes. Never upgrade scopes later."""
+    pure = PurePosixPath(path)
+    parts = [part.lower() for part in pure.parts]
+    name = pure.name.lower()
+    resolved_kind = kind or classify_file(path)[0]
+
+    if resolved_kind == 'generated' or any(part in GENERATED_DIR_PARTS for part in parts[:-1]):
+        return 'generated'
+    if resolved_kind == 'documentation' or pure.suffix.lower() in {'.md', '.rst', '.adoc'}:
+        return 'documentation'
+    if (
+        'fixture' in name
+        or 'fixtures' in parts
+        or name.endswith('_fixtures.py')
+        or name.endswith('_fixture.py')
+    ):
+        return 'fixture'
+    if resolved_kind == 'test' or any(part in TEST_DIR_PARTS for part in parts[:-1]) or name.startswith('test_'):
+        return 'test'
+    # Analyser / helper code that contains detection patterns must not prove app tech.
+    if parts[:2] == ['kodex_ide', 'intelligence'] or parts[:1] == ['tools']:
+        return 'tooling'
+    if resolved_kind in {'source', 'manifest', 'config', 'build', 'deployment', 'migration'}:
+        return 'production'
+    if resolved_kind in {'asset', 'binary', 'secret', 'other'}:
+        return 'unknown'
+    return 'unknown'
+
+
+def is_meta_detection_line(line: str) -> bool:
+    """True when a match is the analyser defining a detector, not application code."""
+    stripped = line.strip()
+    if not stripped or stripped.startswith('#'):
+        return True
+    if _META_LINE.search(stripped):
+        return True
+    if 're.compile' in stripped:
+        return True
+    # Assignments of raw/regex strings that only exist to detect frameworks.
+    if re.search(r'''=\s*[rf]?['"].*@(?:SpringBootApplication|app\.|GetMapping)''', stripped):
+        return True
+    if re.search(r'''['"](?:sqlalchemy|alembic|fastapi|express)['"]''', stripped) and (
+        'PATTERNS' in stripped or stripped.startswith('_') or 'framework' in stripped.lower()
+    ):
+        return True
+    return False
+
+
+PRODUCTION_SCOPES = frozenset({'production'})
+NON_PRODUCTION_SCOPES = frozenset({'test', 'fixture', 'documentation', 'tooling', 'generated'})

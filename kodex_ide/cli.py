@@ -13,7 +13,8 @@ from typing import Any
 
 from .agent import Agent, AgentEvent
 from .intelligence import RepositoryIntelligence, invalidate_index
-from .ollama import DEFAULT_URL, ModelError, OllamaClient
+from .providers import ProviderConfig, ProviderError, create_provider
+from .providers.ollama import DEFAULT_OLLAMA_URL, PROVIDER_ID
 from .safety import PathError, Project
 from .sessions import SessionLog
 from .tools import Toolbox
@@ -24,7 +25,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument('project')
     parser.add_argument('task', nargs='?', help='Task for the model. Omit for an interactive prompt.')
     parser.add_argument('--model', default='qwen3:8b')
-    parser.add_argument('--url', default=DEFAULT_URL)
+    parser.add_argument('--provider', default=PROVIDER_ID, help='Model provider id (Stage 2.1: ollama).')
+    parser.add_argument('--url', default=DEFAULT_OLLAMA_URL, help='Provider base URL (Ollama default 127.0.0.1:11434).')
     parser.add_argument('--context', type=int, default=16384)
     parser.add_argument('--max-steps', type=int, default=16)
     parser.add_argument('--yes', action='store_true', help='Approve edits, new files and checks without asking.')
@@ -44,10 +46,15 @@ def main(argv: list[str] | None = None) -> int:
     if options.analyze:
         return _run_analyze(project, options.format, options.out, options.force)
 
-    client = OllamaClient(options.url)
     try:
-        available = client.models()
-    except ModelError as error:
+        config = ProviderConfig(provider=options.provider, base_url=options.url, model=options.model)
+        provider = create_provider(config)
+    except ValueError as error:
+        print(f'Error: {error}', file=sys.stderr)
+        return 2
+    try:
+        available = provider.models()
+    except ProviderError as error:
         print(f'Error: {error}', file=sys.stderr)
         return 2
     if options.model not in available:
@@ -74,8 +81,8 @@ def main(argv: list[str] | None = None) -> int:
         return input('Approve? [y/N] ').strip().lower() == 'y'
 
     log = SessionLog(project=project.name)
-    agent = Agent(client, options.model, Toolbox(project), approve, listener, options.max_steps, options.context, log)
-    print(f'Project: {project.root}\nModel: {options.model}\nSession log: {log.path}')
+    agent = Agent(provider, options.model, Toolbox(project), approve, listener, options.max_steps, options.context, log)
+    print(f'Project: {project.root}\nProvider: {provider.identity.id}\nModel: {options.model}\nSession log: {log.path}')
     if options.task:
         agent.run(options.task)
         return 0

@@ -5,7 +5,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .ollama import ModelError, OllamaClient
+from .providers import ChatProvider, ProviderError
 from .tools import Toolbox
 
 SYSTEM_PROMPT = """You are KODEX IDE, a careful coding assistant working inside one project folder on the user's computer.
@@ -28,14 +28,12 @@ Answer in plain English. Be concise. When you finish, summarize what you looked 
 
 READ_TOOLS = ('read_file',)
 EDIT_TOOLS = ('edit_file',)
-# Small models often say "Let me make that change" and then stop. A bounded nudge asks them to act.
 INTENT_MARKERS = ('let me ', "i'll ", 'i will ', 'i am going to ', "i'm going to ", 'next, i', 'now i ', 'now, i ')
 NUDGE = 'You said you would take an action but did not call a tool. Call the tool now. If you are finished, say so plainly and do not announce further actions.'
 MAX_NUDGES = 2
 
 
 def announces_action(text: str) -> bool:
-    # Judge only the last sentence-ish chunk, and ignore polite closers such as "let me know".
     tail = text.strip().lower()[-240:]
     tail = tail.replace('let me know', '').replace('i will be happy', '').replace("i'll be happy", '')
     return any(marker in tail for marker in INTENT_MARKERS) and not tail.strip().endswith('?')
@@ -43,7 +41,7 @@ def announces_action(text: str) -> bool:
 
 @dataclass
 class AgentEvent:
-    kind: str  # 'assistant', 'tool_call', 'tool_result', 'approval', 'declined', 'error', 'done'
+    kind: str  
     text: str = ''
     data: dict[str, Any] = field(default_factory=dict)
 
@@ -53,13 +51,13 @@ Listener = Callable[[AgentEvent], None]
 
 
 class Agent:
-    def __init__(self, client: OllamaClient, model: str, toolbox: Toolbox, approve: Approver, listener: Listener,
+    def __init__(self, provider: ChatProvider, model: str, toolbox: Toolbox, approve: Approver, listener: Listener,
                  max_steps: int = 16, context: int = 16384, log: Callable[[dict[str, Any]], None] | None = None,
                  edit_guard: Callable[[str], str | None] | None = None):
-        self.client, self.model, self.toolbox = client, model, toolbox
+        self.provider = self.client = provider
+        self.model, self.toolbox = model, toolbox
         self.approve, self.listener = approve, listener
         self.max_steps, self.context, self.log = max_steps, context, log
-        # Returns a reason when a file must not be changed right now (for example, the person has unsaved typing in it).
         self.edit_guard = edit_guard
         self.messages: list[dict[str, Any]] = [{'role': 'system', 'content': SYSTEM_PROMPT}]
         self.read_paths: set[str] = set()
@@ -85,8 +83,8 @@ class Agent:
                 self._emit('done', 'Stopped.')
                 return
             try:
-                message = self.client.chat(self.model, self.messages, self.toolbox.specs(), self.context)
-            except ModelError as error:
+                message = self.provider.chat(self.model, self.messages, self.toolbox.specs(), self.context)
+            except ProviderError as error:
                 self._emit('error', str(error))
                 return
             stats = message.pop('_stats', {})

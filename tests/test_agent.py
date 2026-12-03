@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from kodex_ide.agent import Agent
-from kodex_ide.ollama import ModelError
+from kodex_ide.providers import ProviderError
 from kodex_ide.tools import Toolbox
 
 from .fixtures import make_project
@@ -17,7 +17,7 @@ class ScriptedClient:
 
     def chat(self, model, messages, tools, context=0, temperature=0.2):
         if not self.replies:
-            raise ModelError('no more scripted replies')
+            raise ProviderError('no more scripted replies')
         reply = dict(self.replies.pop(0))
         reply.setdefault('role', 'assistant')
         return reply

@@ -6,7 +6,19 @@ import os
 from pathlib import Path
 from typing import Any
 
-DEFAULTS: dict[str, Any] = {'theme': 'system', 'font_size': 11, 'last_project': '', 'show_chat': True}
+from .providers.config import PROVIDER_DEFAULTS
+from .providers.ollama import DEFAULT_OLLAMA_URL, PROVIDER_ID
+
+DEFAULTS: dict[str, Any] = {
+    'theme': 'system',
+    'font_size': 11,
+    'last_project': '',
+    'show_chat': True,
+    # Provider selection (Stage 2.1: ollama only). Missing keys in old settings.json keep these defaults.
+    'provider': PROVIDER_DEFAULTS['provider'],
+    'provider_url': PROVIDER_DEFAULTS['provider_url'],
+    'model': PROVIDER_DEFAULTS['model'],
+}
 FONT_MIN, FONT_MAX = 8, 28
 
 
@@ -49,5 +61,17 @@ class Settings:
             raise KeyError(key)
         if key == 'font_size':
             value = max(FONT_MIN, min(FONT_MAX, int(value)))
+        if key == 'provider' and value not in {PROVIDER_ID}:
+            raise ValueError(f'Unsupported provider {value!r}')
+        if key == 'provider_url':
+            value = str(value).rstrip('/') or DEFAULT_OLLAMA_URL
         self.values[key] = value
         self.save()
+
+    def provider_values(self) -> dict[str, Any]:
+        """Subset used to construct a ChatProvider."""
+        return {
+            'provider': self.get('provider'),
+            'provider_url': self.get('provider_url'),
+            'model': self.get('model'),
+        }

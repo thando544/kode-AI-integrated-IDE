@@ -18,20 +18,45 @@ def build_report(payload: dict[str, Any]) -> dict[str, Any]:
     limitations = list(payload.get('limitations') or [])
     limitations.extend(architecture.get('limitations') or [])
 
+    production_entrypoints = [
+        item for item in entrypoints if item.get('evidence_scope', 'production') == 'production'
+    ]
+    startup_links = payload.get('startup_relationships') or []
+    import_links = [
+        rel for rel in (deps.get('import_relationships') or [])
+        if rel.get('evidence_scope', 'production') == 'production'
+        and rel.get('status') == 'verified'
+        and '/' in str(rel.get('target', ''))
+    ]
+    arch_links = [
+        rel for rel in (architecture.get('relationships') or [])
+        if rel.get('evidence_scope', 'production') == 'production'
+        and rel.get('status') in {'verified', 'inferred'}
+    ]
+
     mermaid = generate_mermaid(
-        entrypoints=entrypoints,
+        entrypoints=production_entrypoints,
         routes=architecture.get('routes') or [],
-        components=architecture.get('components') or [],
-        relationships=(architecture.get('relationships') or []) + (deps.get('import_relationships') or []),
+        components=[
+            item for item in (architecture.get('components') or [])
+            if item.get('evidence_scope', 'production') == 'production'
+        ],
+        relationships=startup_links + arch_links + import_links,
     )
 
     return {
         'project_overview': payload.get('project_overview') or {},
         'technology_stack': stack,
-        'application_entry_points': entrypoints,
+        'application_entry_points': production_entrypoints,
+        'entry_points_non_production': [
+            item for item in entrypoints if item.get('evidence_scope') != 'production'
+        ],
         'module_map': modules,
         'dependency_map': deps,
         'data_flow_analysis': architecture.get('data_flow') or [],
+        'data_flow_non_production': architecture.get('data_flow_non_production') or [],
+        'routes_non_production': architecture.get('routes_non_production') or [],
+        'startup_relationships': startup_links,
         'testing_infrastructure': testing,
         'architectural_observations': observations,
         'known_limitations': _unique(limitations),
@@ -48,7 +73,7 @@ def generate_mermaid(
     components: list[dict[str, Any]],
     relationships: list[dict[str, Any]],
 ) -> str:
-    """Produce a Mermaid flowchart only from sufficiently established nodes/edges."""
+    """Mermaid flowchart using only discovered relationship edges — never invented links."""
     nodes: dict[str, str] = {}
     edges: list[tuple[str, str, str]] = []
 
@@ -57,31 +82,28 @@ def generate_mermaid(
         nodes[safe] = _mermaid_label(label)
         return safe
 
-    for item in entrypoints[:8]:
+    # Seed nodes from production entry points (no automatic edges).
+    for item in entrypoints[:12]:
+        if item.get('status') == 'unknown':
+            continue
+        if item.get('evidence_scope', 'production') != 'production':
+            continue
         evidence = (item.get('evidence') or [{}])[0]
         path = evidence.get('path') or item.get('title')
-        status = item.get('status') or 'unknown'
-        if status == 'unknown':
-            continue
         add_node(f'entry:{path}', f'Entry: {item.get("title", path)}')
 
+    # Production route/component nodes only — still no invented edges.
     for item in routes[:12]:
-        if item.get('status') == 'unknown':
+        if item.get('status') == 'unknown' or item.get('evidence_scope', 'production') != 'production':
             continue
         evidence = (item.get('evidence') or [{}])[0]
         path = evidence.get('path') or 'route'
         add_node(f'route:{path}:{item.get("title")}', item.get('title', 'route'))
-        # Connect first entry node to routes when both verified/inferred.
-        if nodes:
-            entry_id = next(iter(nodes))
-            route_id = _mermaid_id(f'route:{path}:{item.get("title")}')
-            if entry_id != route_id:
-                edges.append((entry_id, route_id, item.get('status', 'inferred')))
 
     for item in components:
         if item.get('category') not in {'controller', 'service', 'repository', 'database', 'worker'}:
             continue
-        if item.get('status') == 'unknown':
+        if item.get('status') == 'unknown' or item.get('evidence_scope', 'production') != 'production':
             continue
         evidence = (item.get('evidence') or [{}])[0]
         path = evidence.get('path') or item.get('title')
@@ -91,8 +113,9 @@ def generate_mermaid(
         status = rel.get('status') or 'unknown'
         if status == 'unknown':
             continue
+        if rel.get('evidence_scope', 'production') not in {'production', None, ''}:
+            continue
         if status == 'inferred' and rel.get('kind') == 'imports' and '/' not in str(rel.get('target', '')):
-            # Skip noisy third-party import edges in the diagram.
             continue
         source = add_node(f'node:{rel.get("source")}', str(rel.get('source')))
         target = add_node(f'node:{rel.get("target")}', str(rel.get('target')))
@@ -115,7 +138,7 @@ def generate_mermaid(
         arrow = '-->' if status == 'verified' else '-.->'
         lines.append(f'  {source} {arrow} {target}')
     if len(seen_edges) == 0:
-        lines.append('  note["Nodes found; relationships remain incomplete"]')
+        lines.append('  note["Nodes listed without invented edges; only discovered relationships are linked"]')
     return '\n'.join(lines)
 
 
@@ -135,19 +158,35 @@ def render_text_report(report: dict[str, Any]) -> str:
     lines.append(f"- Ecosystems: {', '.join(stack.get('ecosystems') or []) or 'unknown'}")
     lines.append(f"- Package managers: {', '.join(stack.get('package_managers') or []) or 'unknown'}")
     frameworks = [item.get('title') for item in stack.get('frameworks') or []]
-    lines.append(f"- Frameworks: {', '.join(frameworks) or 'none verified'}")
+    lines.append(f"- Frameworks (production manifests): {', '.join(frameworks) or 'none verified'}")
     for item in stack.get('frameworks') or []:
         lines.extend(_format_finding(item))
+    if stack.get('frameworks_non_production'):
+        lines.append('- Non-production framework mentions (not treated as app stack):')
+        for item in stack.get('frameworks_non_production') or []:
+            lines.extend(_format_finding(item))
     lines.append('')
     lines.append('## 3. Application entry points')
     for item in report.get('application_entry_points') or []:
         lines.extend(_format_finding(item))
     if not report.get('application_entry_points'):
-        lines.append('- unknown: no entry points verified')
+        lines.append('- unknown: no production entry points verified')
+    if report.get('startup_relationships'):
+        lines.append('- Startup relationships:')
+        for rel in report.get('startup_relationships') or []:
+            lines.append(
+                f"  - [{rel.get('status')}/{rel.get('evidence_scope')}] "
+                f"{rel.get('source')} --{rel.get('kind')}--> {rel.get('target')}"
+            )
     lines.append('')
     lines.append('## 4. Module map')
     for item in report.get('module_map') or []:
-        lines.append(f"- [{item.get('status', 'inferred')}] {item.get('path')} ({item.get('kind')}, {item.get('language')})")
+        scope = item.get('evidence_scope') or item.get('scope') or ''
+        scope_bit = f', scope={scope}' if scope else ''
+        lines.append(
+            f"- [{item.get('status', 'inferred')}] {item.get('path')} "
+            f"({item.get('kind')}, {item.get('language')}{scope_bit})"
+        )
     lines.append('')
     lines.append('## 5. Dependency map')
     deps = report.get('dependency_map') or {}
@@ -155,14 +194,23 @@ def render_text_report(report: dict[str, Any]) -> str:
     lines.append(f"- Import relationships listed: {len(deps.get('import_relationships') or [])}")
     for rel in (deps.get('import_relationships') or [])[:20]:
         lines.append(
-            f"- [{rel.get('status')}] {rel.get('source')} --{rel.get('kind')}--> {rel.get('target')}"
+            f"- [{rel.get('status')}/{rel.get('evidence_scope', 'unknown')}] "
+            f"{rel.get('source')} --{rel.get('kind')}--> {rel.get('target')}"
         )
     lines.append('')
     lines.append('## 6. Data-flow analysis')
     for item in report.get('data_flow_analysis') or []:
         lines.extend(_format_finding(item))
     if not report.get('data_flow_analysis'):
-        lines.append('- unknown: no database interactions verified')
+        lines.append('- unknown: no production database interactions verified')
+    if report.get('data_flow_non_production'):
+        lines.append('- Non-production data-flow mentions:')
+        for item in (report.get('data_flow_non_production') or [])[:10]:
+            lines.extend(_format_finding(item))
+    if report.get('routes_non_production'):
+        lines.append('- Non-production routes (test/fixture/etc.):')
+        for item in (report.get('routes_non_production') or [])[:10]:
+            lines.extend(_format_finding(item))
     lines.append('')
     lines.append('## 7. Testing infrastructure')
     testing = report.get('testing_infrastructure') or {}
@@ -187,14 +235,20 @@ def render_text_report(report: dict[str, Any]) -> str:
 
 
 def _format_finding(item: dict[str, Any]) -> list[str]:
-    lines = [f"- [{item.get('status', 'unknown')}] {item.get('title')}: {item.get('detail')}"]
+    scope = item.get('evidence_scope') or ((item.get('evidence') or [{}])[0].get('scope'))
+    scope_bit = f'/{scope}' if scope else ''
+    method = item.get('detection_method')
+    method_bit = f' via {method}' if method else ''
+    lines = [f"- [{item.get('status', 'unknown')}{scope_bit}] {item.get('title')}: {item.get('detail')}{method_bit}"]
     for evidence in item.get('evidence') or []:
         location = evidence.get('path', '')
         if evidence.get('start_line'):
             end = evidence.get('end_line') or evidence.get('start_line')
             location += f":{evidence['start_line']}-{end}"
         excerpt = evidence.get('excerpt') or evidence.get('note') or ''
-        lines.append(f"  evidence: {location} — {excerpt}")
+        ev_scope = evidence.get('scope')
+        scope_note = f' [{ev_scope}]' if ev_scope else ''
+        lines.append(f"  evidence{scope_note}: {location} — {excerpt}")
     return lines
 
 
@@ -225,6 +279,9 @@ def observation_from_parts(
     detail: str,
     status: str,
     findings: list[Finding] | list[dict[str, Any]] | None = None,
+    *,
+    evidence_scope: str = 'unknown',
+    detection_method: str = 'observation',
 ) -> dict[str, Any]:
     evidence = []
     for item in findings or []:
@@ -237,6 +294,9 @@ def observation_from_parts(
         'detail': detail,
         'status': status,
         'category': 'observation',
+        'finding_type': 'observation',
+        'evidence_scope': evidence_scope,
+        'detection_method': detection_method,
         'evidence': evidence[:8],
     }
 

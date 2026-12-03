@@ -9,6 +9,7 @@ from typing import Any
 from xml.etree import ElementTree
 
 from .cache import ContentCache
+from .classify import evidence_scope
 from .scanner import ScanResult, files_of_kind
 from .types import Evidence, Finding
 
@@ -122,12 +123,19 @@ def _dep(name: str, version: str, section: str) -> dict[str, Any]:
 
 
 def _framework_finding(title: str, path: str, excerpt: str, line: int | None = None) -> Finding:
+    scope = evidence_scope(path, 'manifest')
     return Finding(
         title=title,
         detail=f'Declared dependency indicating {title}.',
         status='verified',
         category='framework',
-        evidence=[Evidence(path=path, start_line=line, end_line=line, excerpt=excerpt, status='verified')],
+        finding_type='framework',
+        evidence_scope=scope,
+        detection_method='manifest_dependency',
+        evidence=[Evidence(
+            path=path, start_line=line, end_line=line, excerpt=excerpt,
+            status='verified', scope=scope, method='manifest_dependency',
+        )],
     )
 
 
@@ -329,7 +337,9 @@ def _parse_composer(path: str, text: str) -> ManifestInfo:
 
 def summarize_stack(manifests: list[ManifestInfo], languages: dict[str, int]) -> dict[str, Any]:
     frameworks: list[dict[str, Any]] = []
+    frameworks_other: list[dict[str, Any]] = []
     seen: set[str] = set()
+    seen_other: set[str] = set()
     managers: list[str] = []
     ecosystems: list[str] = []
     for manifest in manifests:
@@ -339,13 +349,23 @@ def summarize_stack(manifests: list[ManifestInfo], languages: dict[str, int]) ->
         if manifest.ecosystem not in ecosystems and manifest.ecosystem != 'unknown':
             ecosystems.append(manifest.ecosystem)
         for finding in manifest.frameworks:
-            if finding.title not in seen:
-                seen.add(finding.title)
-                frameworks.append(finding.to_dict())
+            payload = finding.to_dict()
+            if finding.evidence_scope == 'production':
+                if finding.title not in seen:
+                    seen.add(finding.title)
+                    frameworks.append(payload)
+            elif finding.title not in seen_other:
+                seen_other.add(finding.title)
+                frameworks_other.append(payload)
     return {
         'languages': languages,
         'ecosystems': ecosystems,
         'package_managers': managers,
         'frameworks': frameworks,
+        'frameworks_non_production': frameworks_other,
         'manifest_paths': [item.path for item in manifests],
+        'note': (
+            'frameworks lists only dependencies declared in production-scoped manifests. '
+            'References in tests, fixtures, documentation or tooling do not appear here.'
+        ),
     }

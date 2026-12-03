@@ -6,6 +6,7 @@ from pathlib import PurePosixPath
 from typing import Any
 
 from .cache import ContentCache
+from .classify import evidence_scope
 from .manifests import ManifestInfo
 from .scanner import ScanResult, files_of_kind
 from .types import Evidence, Relationship
@@ -26,6 +27,7 @@ MAX_RELATIONSHIPS = 300
 def package_dependencies(manifests: list[ManifestInfo]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for manifest in manifests:
+        scope = evidence_scope(manifest.path, 'manifest')
         for dep in manifest.dependencies[:60]:
             rows.append({
                 'ecosystem': manifest.ecosystem,
@@ -34,6 +36,7 @@ def package_dependencies(manifests: list[ManifestInfo]) -> list[dict[str, Any]]:
                 'version': dep.get('version', ''),
                 'section': dep.get('section', ''),
                 'status': 'verified',
+                'evidence_scope': scope,
             })
     return rows
 
@@ -42,35 +45,42 @@ def import_relationships(scan: ScanResult, cache: ContentCache) -> list[Relation
     """Map relative imports to files when resolvable; otherwise mark unknown/inferred."""
     by_path = {item.path: item for item in scan.files if item.kind in {'source', 'test'}}
     relationships: list[Relationship] = []
-    sources = [item for item in files_of_kind(scan, 'source', 'test') if item.skipped_reason is None]
+    sources = [
+        item for item in files_of_kind(scan, 'source', 'test')
+        if item.skipped_reason is None and item.scope != 'tooling'
+    ]
     sources = sorted(sources, key=lambda item: (item.kind != 'source', item.path))[:MAX_SOURCE_FILES]
     for record in sources:
         cached = cache.get_text(record.path)
         if cached is None:
             continue
         language = record.language or ''
+        scope = record.scope
         if language == 'Python':
-            relationships.extend(_python_imports(record.path, cached.lines, by_path))
+            relationships.extend(_python_imports(record.path, cached.lines, by_path, scope))
         elif language in {'JavaScript', 'TypeScript'}:
-            relationships.extend(_js_imports(record.path, cached.text, cached.lines, by_path))
+            relationships.extend(_js_imports(record.path, cached.text, cached.lines, by_path, scope))
         elif language == 'Go':
-            relationships.extend(_go_imports(record.path, cached.text, by_path))
+            relationships.extend(_go_imports(record.path, cached.text, by_path, scope))
         elif language in {'Java', 'Kotlin'}:
-            relationships.extend(_java_imports(record.path, cached.lines))
+            relationships.extend(_java_imports(record.path, cached.lines, scope))
         elif language == 'Rust':
-            relationships.extend(_rust_imports(record.path, cached.lines))
+            relationships.extend(_rust_imports(record.path, cached.lines, scope))
         elif language == 'PHP':
-            relationships.extend(_php_imports(record.path, cached.lines))
+            relationships.extend(_php_imports(record.path, cached.lines, scope))
         if len(relationships) >= MAX_RELATIONSHIPS:
             break
     return relationships[:MAX_RELATIONSHIPS]
 
 
-def _evidence(path: str, line: int | None, excerpt: str, status: str) -> Evidence:
-    return Evidence(path=path, start_line=line, end_line=line, excerpt=excerpt[:160], status=status)  # type: ignore[arg-type]
+def _evidence(path: str, line: int | None, excerpt: str, status: str, scope: str) -> Evidence:
+    return Evidence(
+        path=path, start_line=line, end_line=line, excerpt=excerpt[:160],
+        status=status, scope=scope, method='import_statement',  # type: ignore[arg-type]
+    )
 
 
-def _python_imports(path: str, lines: list[str], by_path: dict[str, Any]) -> list[Relationship]:
+def _python_imports(path: str, lines: list[str], by_path: dict[str, Any], scope: str) -> list[Relationship]:
     out: list[Relationship] = []
     for index, line in enumerate(lines, start=1):
         match = _PY_IMPORT.match(line)
@@ -82,7 +92,8 @@ def _python_imports(path: str, lines: list[str], by_path: dict[str, Any]) -> lis
         target, status = _resolve_python(path, module, by_path)
         out.append(Relationship(
             source=path, target=target or module, kind='imports', status=status,  # type: ignore[arg-type]
-            evidence=[_evidence(path, index, line.strip(), status)],
+            evidence_scope=scope,  # type: ignore[arg-type]
+            evidence=[_evidence(path, index, line.strip(), status, scope)],
         ))
     return out
 
@@ -114,7 +125,7 @@ def _resolve_python(source: str, module: str, by_path: dict[str, Any]) -> tuple[
     return module, 'inferred'
 
 
-def _js_imports(path: str, text: str, lines: list[str], by_path: dict[str, Any]) -> list[Relationship]:
+def _js_imports(path: str, text: str, lines: list[str], by_path: dict[str, Any], scope: str) -> list[Relationship]:
     out: list[Relationship] = []
     for match in _JS_IMPORT.finditer(text):
         spec = match.group(1)
@@ -124,12 +135,14 @@ def _js_imports(path: str, text: str, lines: list[str], by_path: dict[str, Any])
             target, status = _resolve_relative_js(path, spec, by_path)
             out.append(Relationship(
                 source=path, target=target or spec, kind='imports', status=status,  # type: ignore[arg-type]
-                evidence=[_evidence(path, line_no, excerpt, status)],
+                evidence_scope=scope,  # type: ignore[arg-type]
+                evidence=[_evidence(path, line_no, excerpt, status, scope)],
             ))
         else:
             out.append(Relationship(
                 source=path, target=spec, kind='imports', status='inferred',
-                evidence=[_evidence(path, line_no, excerpt, 'inferred')],
+                evidence_scope=scope,  # type: ignore[arg-type]
+                evidence=[_evidence(path, line_no, excerpt, 'inferred', scope)],
             ))
     return out
 
@@ -149,46 +162,42 @@ def _resolve_relative_js(source: str, spec: str, by_path: dict[str, Any]) -> tup
     return spec, 'unknown'
 
 
-def _go_imports(path: str, text: str, by_path: dict[str, Any]) -> list[Relationship]:
+def _go_imports(path: str, text: str, by_path: dict[str, Any], scope: str) -> list[Relationship]:
     out: list[Relationship] = []
     for match in re.finditer(r'"([^"]+)"', text):
-        # Only count import-looking lines roughly.
         line_start = text.rfind('\n', 0, match.start()) + 1
         line = text[line_start:text.find('\n', match.start())]
         if 'import' not in text[max(0, line_start - 40):match.start()] and not line.strip().startswith('"'):
             continue
         if 'import' not in text[max(0, match.start() - 200):match.start()] and 'import' not in line:
-            # Inside import block: preceding context has import (
             window = text[max(0, match.start() - 120):match.start()]
             if 'import' not in window:
                 continue
         mod = match.group(1)
         line_no = text.count('\n', 0, match.start()) + 1
-        status = 'inferred'
-        target = mod
-        # Local packages occasionally appear as relative-looking paths; Go uses module paths.
         out.append(Relationship(
-            source=path, target=target, kind='imports', status=status,  # type: ignore[arg-type]
-            evidence=[_evidence(path, line_no, line.strip()[:160], status)],
+            source=path, target=mod, kind='imports', status='inferred',
+            evidence_scope=scope,  # type: ignore[arg-type]
+            evidence=[_evidence(path, line_no, line.strip()[:160], 'inferred', scope)],
         ))
     return out[:40]
 
 
-def _java_imports(path: str, lines: list[str]) -> list[Relationship]:
+def _java_imports(path: str, lines: list[str], scope: str) -> list[Relationship]:
     out: list[Relationship] = []
     for index, line in enumerate(lines, start=1):
         match = _JAVA_IMPORT.match(line)
         if not match:
             continue
-        target = match.group(1)
         out.append(Relationship(
-            source=path, target=target, kind='imports', status='inferred',
-            evidence=[_evidence(path, index, line.strip(), 'inferred')],
+            source=path, target=match.group(1), kind='imports', status='inferred',
+            evidence_scope=scope,  # type: ignore[arg-type]
+            evidence=[_evidence(path, index, line.strip(), 'inferred', scope)],
         ))
     return out
 
 
-def _rust_imports(path: str, lines: list[str]) -> list[Relationship]:
+def _rust_imports(path: str, lines: list[str], scope: str) -> list[Relationship]:
     out: list[Relationship] = []
     for index, line in enumerate(lines, start=1):
         match = _RUST_USE.match(line)
@@ -198,20 +207,21 @@ def _rust_imports(path: str, lines: list[str]) -> list[Relationship]:
         status = 'verified' if target.startswith('crate::') else 'inferred'
         out.append(Relationship(
             source=path, target=target, kind='imports', status=status,  # type: ignore[arg-type]
-            evidence=[_evidence(path, index, line.strip(), status)],
+            evidence_scope=scope,  # type: ignore[arg-type]
+            evidence=[_evidence(path, index, line.strip(), status, scope)],
         ))
     return out
 
 
-def _php_imports(path: str, lines: list[str]) -> list[Relationship]:
+def _php_imports(path: str, lines: list[str], scope: str) -> list[Relationship]:
     out: list[Relationship] = []
     for index, line in enumerate(lines, start=1):
         match = _PHP_USE.match(line)
         if not match:
             continue
-        target = match.group(1)
         out.append(Relationship(
-            source=path, target=target, kind='imports', status='inferred',
-            evidence=[_evidence(path, index, line.strip(), 'inferred')],
+            source=path, target=match.group(1), kind='imports', status='inferred',
+            evidence_scope=scope,  # type: ignore[arg-type]
+            evidence=[_evidence(path, index, line.strip(), 'inferred', scope)],
         ))
     return out

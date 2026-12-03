@@ -7,7 +7,7 @@ from typing import Any, Callable
 from gi.repository import GLib
 
 from .agent import Agent, AgentEvent
-from .ollama import OllamaClient
+from .providers import ChatProvider
 from .safety import Project
 from .sessions import SessionLog
 from .tools import Toolbox
@@ -15,17 +15,19 @@ from .ui_chat import ChatPanel
 
 
 class Controller:
-    def __init__(self, client: OllamaClient, chat: ChatPanel, show_file: Callable[..., None], reload_tree: Callable[[], None],
-                 edit_guard: Callable[[str], str | None] | None = None, on_assistant_edit: Callable[[str], None] | None = None):
-        self.client, self.chat = client, chat
+    def __init__(self, provider: ChatProvider, chat: ChatPanel, show_file: Callable[..., None], reload_tree: Callable[[], None],
+                 edit_guard: Callable[[str], str | None] | None = None, on_assistant_edit: Callable[[str], None] | None = None,
+                 model: str = 'qwen3:8b'):
+        self.provider = self.client = provider
+        self.chat = chat
         self.show_file, self.reload_tree = show_file, reload_tree
         # edit_guard runs on the agent thread and only reads state. on_assistant_edit runs on the UI thread.
         self.edit_guard, self.on_assistant_edit = edit_guard, on_assistant_edit
-        self.chat.set_model('qwen3:8b')
+        self.model = model
+        self.chat.set_model(model)
         self.project: Project | None = None
         self.log: SessionLog | None = None
         self.agent: Agent | None = None
-        self.model = 'qwen3:8b'
         self.busy = False
 
     def set_project(self, project: Project) -> None:
@@ -50,7 +52,7 @@ class Controller:
         if self.busy:
             return
         if self.agent is None:
-            self.agent = Agent(self.client, self.model, Toolbox(self.project), self._approve, self._on_event, log=self.log,
+            self.agent = Agent(self.provider, self.model, Toolbox(self.project), self._approve, self._on_event, log=self.log,
                                edit_guard=self.edit_guard)
         self.chat.user(text)
         self.busy = True

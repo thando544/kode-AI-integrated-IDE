@@ -18,6 +18,8 @@ class SettingsTests(unittest.TestCase):
         settings = Settings(self.path)
         self.assertEqual(settings.get('theme'), 'system')
         self.assertEqual(settings.get('font_size'), 11)
+        self.assertEqual(settings.get('provider'), 'ollama')
+        self.assertEqual(settings.get('model'), 'qwen3:8b')
 
     def test_values_survive_a_restart(self):
         Settings(self.path).set('theme', 'dracula')
