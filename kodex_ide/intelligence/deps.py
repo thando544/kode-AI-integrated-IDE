@@ -41,16 +41,30 @@ def package_dependencies(manifests: list[ManifestInfo]) -> list[dict[str, Any]]:
     return rows
 
 
-def import_relationships(scan: ScanResult, cache: ContentCache) -> list[Relationship]:
-    """Map relative imports to files when resolvable; otherwise mark unknown/inferred."""
+def import_relationships(
+    scan: ScanResult,
+    cache: ContentCache,
+) -> tuple[list[Relationship], dict[str, Any]]:
+    """Map relative imports to files when resolvable; otherwise mark unknown/inferred.
+
+    Returns ``(relationships, analysis_meta)`` where meta records eligibility counts and
+    whether file/relationship caps actually stopped or omitted work.
+    """
     by_path = {item.path: item for item in scan.files if item.kind in {'source', 'test'}}
     relationships: list[Relationship] = []
-    sources = [
+    eligible = [
         item for item in files_of_kind(scan, 'source', 'test')
         if item.skipped_reason is None and item.scope != 'tooling'
     ]
-    sources = sorted(sources, key=lambda item: (item.kind != 'source', item.path))[:MAX_SOURCE_FILES]
-    for record in sources:
+    eligible = sorted(eligible, key=lambda item: (item.kind != 'source', item.path))
+    eligible_count = len(eligible)
+    file_cap_hit = eligible_count > MAX_SOURCE_FILES
+    selected = eligible[:MAX_SOURCE_FILES]
+    examined_count = 0
+    relationship_cap_hit = False
+
+    for index, record in enumerate(selected):
+        examined_count += 1
         cached = cache.get_text(record.path)
         if cached is None:
             continue
@@ -69,8 +83,24 @@ def import_relationships(scan: ScanResult, cache: ContentCache) -> list[Relation
         elif language == 'PHP':
             relationships.extend(_php_imports(record.path, cached.lines, scope))
         if len(relationships) >= MAX_RELATIONSHIPS:
+            # Cap hit only when further selected files remain or this batch overshot.
+            if index + 1 < len(selected) or len(relationships) > MAX_RELATIONSHIPS:
+                relationship_cap_hit = True
             break
-    return relationships[:MAX_RELATIONSHIPS]
+
+    if len(relationships) > MAX_RELATIONSHIPS:
+        relationship_cap_hit = True
+    relationships = relationships[:MAX_RELATIONSHIPS]
+    meta = {
+        'eligible_files': eligible_count,
+        'examined_files': examined_count,
+        'file_cap_hit': file_cap_hit,
+        'file_limit': MAX_SOURCE_FILES,
+        'relationship_cap_hit': relationship_cap_hit,
+        'relationship_limit': MAX_RELATIONSHIPS,
+        'relationship_count': len(relationships),
+    }
+    return relationships, meta
 
 
 def _evidence(path: str, line: int | None, excerpt: str, status: str, scope: str) -> Evidence:

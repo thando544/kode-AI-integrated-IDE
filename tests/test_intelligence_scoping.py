@@ -7,7 +7,7 @@ from pathlib import Path
 
 from kodex_ide.intelligence import RepositoryIntelligence, analyze_project, invalidate_index
 from kodex_ide.intelligence.classify import classify_file, evidence_scope, is_meta_detection_line
-from kodex_ide.intelligence.report import generate_mermaid
+from kodex_ide.intelligence.report import _mermaid_id, _mermaid_label, generate_mermaid
 from kodex_ide.safety import Project
 
 from .intelligence_fixtures import make_fastapi_shop
@@ -176,6 +176,157 @@ class FalsePositiveRegressionTests(unittest.TestCase):
         self.assertIn('run.sh', mermaid)
         self.assertIn('kodex_ide/__main__.py', mermaid)
         self.assertIn('-->', mermaid)
+
+
+class MermaidSafetyTests(unittest.TestCase):
+    """Collision-resistant IDs and Mermaid-safe label encoding."""
+
+    def test_sanitisation_collision_keys_get_distinct_ids(self):
+        left = _mermaid_id('node:src/a.ts')
+        right = _mermaid_id('node:src/a_ts')
+        self.assertNotEqual(left, right)
+        self.assertLessEqual(len(left), 48)
+        self.assertLessEqual(len(right), 48)
+        self.assertTrue(left.rsplit('_', 1)[-1].isalnum())
+        self.assertEqual(len(left.rsplit('_', 1)[-1]), 10)
+
+    def test_punctuation_collision_keys_get_distinct_ids(self):
+        left = _mermaid_id('node:foo/bar.js')
+        right = _mermaid_id('node:foo-bar.js')
+        self.assertNotEqual(left, right)
+
+    def test_long_keys_with_shared_prefix_get_distinct_ids(self):
+        left = _mermaid_id('node:' + ('a' * 60) + '/file1.py')
+        right = _mermaid_id('node:' + ('a' * 60) + '/file2.py')
+        self.assertNotEqual(left, right)
+        self.assertLessEqual(len(left), 48)
+        self.assertLessEqual(len(right), 48)
+        # Readable prefixes may match after truncation; digests must differ.
+        self.assertNotEqual(left.rsplit('_', 1)[-1], right.rsplit('_', 1)[-1])
+
+    def test_relationship_edges_stay_on_distinct_nodes(self):
+        mermaid = generate_mermaid(
+            entrypoints=[],
+            routes=[],
+            components=[],
+            relationships=[
+                {
+                    'source': 'src/a.ts',
+                    'target': 'lib/x.ts',
+                    'kind': 'imports',
+                    'status': 'verified',
+                    'evidence_scope': 'production',
+                },
+                {
+                    'source': 'src/a_ts',
+                    'target': 'lib/y.ts',
+                    'kind': 'imports',
+                    'status': 'verified',
+                    'evidence_scope': 'production',
+                },
+            ],
+        )
+        id_a = _mermaid_id('node:src/a.ts')
+        id_b = _mermaid_id('node:src/a_ts')
+        id_x = _mermaid_id('node:lib/x.ts')
+        id_y = _mermaid_id('node:lib/y.ts')
+        self.assertIn(f'{id_a}["src/a.ts"]', mermaid)
+        self.assertIn(f'{id_b}["src/a_ts"]', mermaid)
+        self.assertIn(f'{id_a} --> {id_x}', mermaid)
+        self.assertIn(f'{id_b} --> {id_y}', mermaid)
+        self.assertNotIn(f'{id_a} --> {id_y}', mermaid)
+        self.assertNotIn(f'{id_b} --> {id_x}', mermaid)
+
+    def test_label_encodes_double_quotes(self):
+        encoded = _mermaid_label('says "hello"')
+        self.assertEqual(encoded, 'says #quot;hello#quot;')
+        mermaid = generate_mermaid(
+            entrypoints=[{
+                'title': 'script:"start"',
+                'status': 'verified',
+                'evidence_scope': 'production',
+                'evidence': [{'path': 'package.json'}],
+            }],
+            routes=[],
+            components=[],
+            relationships=[],
+        )
+        self.assertIn('#quot;start#quot;', mermaid)
+        self.assertNotIn('["Entry: script:"start""]', mermaid)
+
+    def test_label_encodes_syntax_sensitive_characters(self):
+        # '#' is encoded first, then braces — so "#{x}" becomes "#35;#123;x#125;".
+        encoded = _mermaid_label(r'A[1] #{x} <y> & \z')
+        self.assertEqual(
+            encoded,
+            'A#91;1#93; #35;#123;x#125; #lt;y#gt; #amp; #92;z',
+        )
+        mermaid = generate_mermaid(
+            entrypoints=[],
+            routes=[{
+                'title': 'route /users/{id} [GET]',
+                'status': 'verified',
+                'evidence_scope': 'production',
+                'evidence': [{'path': 'routes.ts'}],
+            }],
+            components=[{
+                'category': 'service',
+                'title': r'Svc & Co <v2> \bin',
+                'status': 'verified',
+                'evidence_scope': 'production',
+                'evidence': [{'path': 'svc.ts'}],
+            }],
+            relationships=[],
+        )
+        self.assertIn('#123;id#125;', mermaid)
+        self.assertIn('#91;GET#93;', mermaid)
+        self.assertIn('#amp;', mermaid)
+        self.assertIn('#lt;v2#gt;', mermaid)
+        self.assertIn('#92;bin', mermaid)
+        self.assertNotIn('["route /users/{id} [GET]"]', mermaid)
+
+    def test_literal_entity_like_text_is_neutralised(self):
+        encoded = _mermaid_label('literal #quot; and #35; stay text')
+        self.assertEqual(encoded, 'literal #35;quot; and #35;35; stay text')
+        mermaid = generate_mermaid(
+            entrypoints=[{
+                'title': 'uses #quot; entity-like',
+                'status': 'verified',
+                'evidence_scope': 'production',
+                'evidence': [{'path': 'main.py'}],
+            }],
+            routes=[],
+            components=[],
+            relationships=[],
+        )
+        self.assertIn('#35;quot;', mermaid)
+        # Raw entity token must not appear as a live Mermaid entity start sequence.
+        self.assertNotIn('Entry: uses #quot;', mermaid)
+
+    def test_ids_and_diagram_are_deterministic(self):
+        key = 'node:src/app.module.ts'
+        self.assertEqual(_mermaid_id(key), _mermaid_id(key))
+        payload = dict(
+            entrypoints=[{
+                'title': 'main "entry"',
+                'status': 'verified',
+                'evidence_scope': 'production',
+                'evidence': [{'path': 'main.ts'}],
+            }],
+            routes=[],
+            components=[],
+            relationships=[{
+                'source': 'main.ts',
+                'target': 'lib/util.ts',
+                'kind': 'imports',
+                'status': 'inferred',
+                'evidence_scope': 'production',
+            }],
+        )
+        first = generate_mermaid(**payload)
+        second = generate_mermaid(**payload)
+        self.assertEqual(first, second)
+        self.assertIn('-.->', first)
 
 
 class KodexSelfAnalysisSmokeTests(unittest.TestCase):

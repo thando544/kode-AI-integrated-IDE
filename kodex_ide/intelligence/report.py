@@ -1,6 +1,7 @@
 """Evidence-backed repository reports and Mermaid diagrams."""
 from __future__ import annotations
 
+import hashlib
 from typing import Any
 
 from .types import Finding, Relationship
@@ -79,7 +80,8 @@ def generate_mermaid(
 
     def add_node(key: str, label: str) -> str:
         safe = _mermaid_id(key)
-        nodes[safe] = _mermaid_label(label)
+        # IDs are unique per original key; do not clobber a prior label on collision.
+        nodes.setdefault(safe, _mermaid_label(label))
         return safe
 
     # Seed nodes from production entry points (no automatic edges).
@@ -264,14 +266,44 @@ def _unique(items: list[str]) -> list[str]:
 
 
 def _mermaid_id(value: str) -> str:
+    """Readable sanitised prefix plus a digest of the full original key.
+
+    Truncation applies to the sanitised prefix only; the 10-character SHA-256
+    hex digest is then appended so distinct keys cannot collide.
+    """
     cleaned = ''.join(ch if ch.isalnum() else '_' for ch in value)
     if not cleaned or cleaned[0].isdigit():
         cleaned = 'n_' + cleaned
-    return cleaned[:48]
+    digest = hashlib.sha256(value.encode('utf-8')).hexdigest()[:10]
+    # '_' + 10 hex chars = 11; keep total ID length <= 48.
+    prefix = cleaned[: 48 - 11]
+    return f'{prefix}_{digest}'
 
 
 def _mermaid_label(value: str) -> str:
-    return value.replace('"', "'").replace('\n', ' ')[:64]
+    """Flatten newlines, truncate display text, then Mermaid-entity-encode.
+
+    Mermaid flowchart labels use ``#name;`` / ``#decimal;`` entities (not HTML
+    ``&...;``). ``#`` is encoded first so literal entity-like text such as
+    ``#quot;`` cannot be interpreted as an entity.
+    """
+    text = value.replace('\n', ' ')[:64]
+    # Neutralise '#' before emitting any entity codes that themselves contain '#'.
+    text = text.replace('#', '#35;')
+    replacements = (
+        ('"', '#quot;'),
+        ('&', '#amp;'),
+        ('[', '#91;'),
+        (']', '#93;'),
+        ('{', '#123;'),
+        ('}', '#125;'),
+        ('<', '#lt;'),
+        ('>', '#gt;'),
+        ('\\', '#92;'),
+    )
+    for raw, encoded in replacements:
+        text = text.replace(raw, encoded)
+    return text
 
 
 def observation_from_parts(

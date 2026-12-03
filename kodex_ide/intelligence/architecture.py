@@ -44,13 +44,17 @@ def analyse_architecture(scan: ScanResult, cache: ContentCache) -> dict[str, Any
     routes: list[Finding] = []
     data_flow: list[Finding] = []
 
-    sources = [
+    eligible = [
         item for item in files_of_kind(scan, 'source', 'test', 'migration')
         if item.skipped_reason is None
         and item.scope not in {'tooling', 'documentation', 'generated'}
         and (item.language in _CODE_LANGUAGES or item.kind == 'migration')
     ]
-    sources = sorted(sources, key=lambda item: item.path)[:MAX_FILES]
+    eligible = sorted(eligible, key=lambda item: item.path)
+    eligible_count = len(eligible)
+    file_cap_hit = eligible_count > MAX_FILES
+    sources = eligible[:MAX_FILES]
+    examined_count = len(sources)
 
     for record in sources:
         cached = cache.get_text(record.path)
@@ -85,6 +89,19 @@ def analyse_architecture(scan: ScanResult, cache: ContentCache) -> dict[str, Any
     production_routes = [item for item in routes if item.evidence_scope == 'production']
     non_production_routes = [item for item in routes if item.evidence_scope != 'production']
 
+    limitations = [
+        'Call graphs are partial: only patterns with textual evidence are reported.',
+        'Relationships are never invented from filenames alone without a matching import or decorator.',
+        'Detector pattern definitions inside tooling code are ignored as application evidence.',
+        'Test/fixture/documentation/tooling matches are retained separately and never prove production behaviour.',
+        'Dynamic routing and reflection-based frameworks may be under-reported (status: unknown).',
+    ]
+    if file_cap_hit:
+        limitations.append(
+            f'Architecture analysis examined {examined_count} of {eligible_count} eligible files. '
+            f'Remaining files were not content-scanned because the {MAX_FILES}-file analysis limit was reached.'
+        )
+
     return {
         'routes': [item.to_dict() for item in _dedupe(production_routes)][:80],
         'routes_non_production': [item.to_dict() for item in _dedupe(non_production_routes)][:80],
@@ -96,13 +113,13 @@ def analyse_architecture(scan: ScanResult, cache: ContentCache) -> dict[str, Any
             item for item in data_flow if item.evidence_scope != 'production'
         ])][:60],
         'relationships': [item.to_dict() for item in relationships if item.evidence_scope == 'production'][:80],
-        'limitations': [
-            'Call graphs are partial: only patterns with textual evidence are reported.',
-            'Relationships are never invented from filenames alone without a matching import or decorator.',
-            'Detector pattern definitions inside tooling code are ignored as application evidence.',
-            'Test/fixture/documentation/tooling matches are retained separately and never prove production behaviour.',
-            'Dynamic routing and reflection-based frameworks may be under-reported (status: unknown).',
-        ],
+        'limitations': limitations,
+        'analysis_caps': {
+            'eligible_files': eligible_count,
+            'examined_files': examined_count,
+            'file_cap_hit': file_cap_hit,
+            'file_limit': MAX_FILES,
+        },
     }
 
 

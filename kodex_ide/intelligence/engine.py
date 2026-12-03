@@ -25,7 +25,11 @@ class RepositoryIndex:
     payload: dict[str, Any] | None = None
 
     def is_current(self, fresh: ScanResult) -> bool:
-        if fresh.truncated != self.scan.truncated or fresh.files_seen != self.scan.files_seen:
+        # Truncated scans omit files beyond the limit, so fingerprint equality
+        # cannot prove the unindexed region is unchanged. Never reuse them.
+        if fresh.truncated or self.scan.truncated:
+            return False
+        if fresh.files_seen != self.scan.files_seen:
             return False
         fresh_map = {item.path: item.fingerprint for item in fresh.files}
         return fresh_map == self.file_fingerprints
@@ -111,11 +115,13 @@ class RepositoryIntelligence:
         stack = summarize_stack(manifests, scan.languages)
         entrypoints = discover_entrypoints(scan, self.cache, manifests)
         startup = discover_startup_relationships(scan, self.cache, entrypoints)
-        imports = import_relationships(scan, self.cache)
+        imports, import_meta = import_relationships(scan, self.cache)
         architecture = analyse_architecture(scan, self.cache)
         testing = self._testing(scan, manifests)
         modules = self._module_map(scan)
-        observations = self._observations(scan, stack, entrypoints, architecture, testing)
+        observations = self._observations(
+            scan, stack, entrypoints, architecture, testing, import_meta=import_meta,
+        )
 
         # Top-level names from directories + files with no slash.
         names = sorted({
@@ -123,6 +129,15 @@ class RepositoryIntelligence:
             *(item.path for item in scan.files if '/' not in item.path),
         })
         top_level = [{'path': name, 'kind': 'dir' if name.endswith('/') else 'file'} for name in names[:80]]
+
+        limitations = [
+            'Analysis is read-only and does not execute project code.',
+            'Secret and blocked paths are excluded by safety.Project.resolve.',
+            'Large or binary files are classified but not content-scanned.',
+            'Findings are scoped (production/test/fixture/documentation/tooling); scopes are never upgraded.',
+            'Architecture diagrams only draw edges from discovered relationships.',
+        ]
+        limitations.extend(_import_cap_limitations(import_meta))
 
         return {
             'project_overview': {
@@ -147,13 +162,7 @@ class RepositoryIntelligence:
             'architecture': architecture,
             'testing': testing,
             'observations': observations,
-            'limitations': [
-                'Analysis is read-only and does not execute project code.',
-                'Secret and blocked paths are excluded by safety.Project.resolve.',
-                'Large or binary files are classified but not content-scanned.',
-                'Findings are scoped (production/test/fixture/documentation/tooling); scopes are never upgraded.',
-                'Architecture diagrams only draw edges from discovered relationships.',
-            ],
+            'limitations': limitations,
             'cache_stats': self.cache.stats(),
             'index_meta': {
                 'cache': 'miss',
@@ -212,16 +221,15 @@ class RepositoryIntelligence:
                         'category': 'testing',
                         'evidence': [{'path': manifest.path, 'excerpt': str(dep), 'status': 'verified'}],
                     })
-        if any(item.path.endswith('pytest.ini') or item.path.endswith('phpunit.xml') or item.path.endswith('phpunit.xml.dist') for item in scan.files):
-            for item in scan.files:
-                if item.path.endswith(('pytest.ini', 'phpunit.xml', 'phpunit.xml.dist', 'jest.config.js', 'vitest.config.ts')):
-                    findings.append({
-                        'title': f'test config:{item.path}',
-                        'detail': 'Test runner configuration file present.',
-                        'status': 'verified',
-                        'category': 'testing',
-                        'evidence': [{'path': item.path, 'status': 'verified'}],
-                    })
+        for item in scan.files:
+            if item.path.endswith(('pytest.ini', 'phpunit.xml', 'phpunit.xml.dist', 'jest.config.js', 'vitest.config.ts')):
+                findings.append({
+                    'title': f'test config:{item.path}',
+                    'detail': 'Test runner configuration file present.',
+                    'status': 'verified',
+                    'category': 'testing',
+                    'evidence': [{'path': item.path, 'status': 'verified'}],
+                })
         return {
             'test_file_count': len(tests),
             'test_directories': directories[:40],
@@ -229,8 +237,20 @@ class RepositoryIntelligence:
             'findings': findings[:40],
         }
 
-    def _observations(self, scan, stack, entrypoints, architecture, testing) -> list[dict[str, Any]]:
+    def _observations(
+        self,
+        scan,
+        stack,
+        entrypoints,
+        architecture,
+        testing,
+        *,
+        import_meta: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
         observations = []
+        import_meta = import_meta or {}
+        arch_caps = architecture.get('analysis_caps') or {}
+        arch_capped = bool(arch_caps.get('file_cap_hit'))
         production_entries = [item for item in entrypoints if item.evidence_scope == 'production']
         if not production_entries:
             observations.append(observation_from_parts(
@@ -273,6 +293,42 @@ class RepositoryIntelligence:
                 evidence_scope='production',
                 detection_method='observation',
             ))
+        if arch_capped:
+            observations.append(observation_from_parts(
+                'Architecture analysis capped',
+                (
+                    f"Architecture analysis examined {arch_caps.get('examined_files')} of "
+                    f"{arch_caps.get('eligible_files')} eligible files; remaining files were not "
+                    f"content-scanned because the {arch_caps.get('file_limit')}-file limit was reached."
+                ),
+                'verified',
+                evidence_scope='production',
+                detection_method='observation',
+            ))
+        if import_meta.get('file_cap_hit'):
+            observations.append(observation_from_parts(
+                'Import analysis file cap reached',
+                (
+                    f"Import analysis examined {import_meta.get('examined_files')} of "
+                    f"{import_meta.get('eligible_files')} eligible files; remaining files were not "
+                    f"scanned for imports because the {import_meta.get('file_limit')}-file limit was reached."
+                ),
+                'verified',
+                evidence_scope='production',
+                detection_method='observation',
+            ))
+        if import_meta.get('relationship_cap_hit'):
+            observations.append(observation_from_parts(
+                'Import analysis relationship cap reached',
+                (
+                    f"Import analysis stopped after {import_meta.get('relationship_count')} relationships "
+                    f"because the {import_meta.get('relationship_limit')}-relationship limit was reached; "
+                    'additional import edges were omitted.'
+                ),
+                'verified',
+                evidence_scope='production',
+                detection_method='observation',
+            ))
         routes = architecture.get('routes') or []
         non_prod_routes = architecture.get('routes_non_production') or []
         if routes:
@@ -287,9 +343,16 @@ class RepositoryIntelligence:
             for route in routes[:20]:
                 observations.append(route)
         else:
+            if arch_capped:
+                route_detail = (
+                    'No production HTTP routes were verified among the examined files; '
+                    'architecture analysis was capped.'
+                )
+            else:
+                route_detail = 'No route registration patterns matched in production sources.'
             observations.append(observation_from_parts(
                 'No production HTTP routes verified',
-                'No route registration patterns matched in production sources.',
+                route_detail,
                 'unknown',
                 evidence_scope='production',
                 detection_method='observation',
@@ -309,14 +372,38 @@ class RepositoryIntelligence:
             if component.get('category') in {'controller', 'service', 'repository', 'worker', 'integration'}:
                 observations.append(component)
         if not architecture.get('data_flow'):
+            if arch_capped:
+                data_detail = (
+                    'No production database interactions were verified among the examined files; '
+                    'architecture analysis was capped.'
+                )
+            else:
+                data_detail = 'No ORM/SQL client usage matched known patterns in production sources.'
             observations.append(observation_from_parts(
                 'No production database interactions verified',
-                'No ORM/SQL client usage matched known patterns in production sources.',
+                data_detail,
                 'unknown',
                 evidence_scope='production',
                 detection_method='observation',
             ))
         return observations
+
+
+def _import_cap_limitations(import_meta: dict[str, Any]) -> list[str]:
+    lines: list[str] = []
+    if import_meta.get('file_cap_hit'):
+        lines.append(
+            f"Import analysis examined {import_meta.get('examined_files')} of "
+            f"{import_meta.get('eligible_files')} eligible files. Remaining files were not scanned "
+            f"for imports because the {import_meta.get('file_limit')}-file analysis limit was reached."
+        )
+    if import_meta.get('relationship_cap_hit'):
+        lines.append(
+            f"Import analysis recorded {import_meta.get('relationship_count')} relationships and stopped "
+            f"because the {import_meta.get('relationship_limit')}-relationship limit was reached; "
+            'additional import edges were omitted.'
+        )
+    return lines
 
 
 def invalidate_index(project: Project | None = None) -> None:

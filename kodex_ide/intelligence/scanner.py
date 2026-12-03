@@ -108,7 +108,7 @@ def scan_repository(
                         skipped_reason = 'binary'
                 except OSError:
                     skipped_reason = 'unreadable'
-            fp = fingerprint(path, stat.st_size, stat.st_mtime_ns)
+            fp = fingerprint(path, stat)
             record = FileRecord(
                 path=rel, kind=kind, language=language, bytes=stat.st_size,
                 mtime_ns=stat.st_mtime_ns, fingerprint=fp, scope=evidence_scope(rel, kind),
