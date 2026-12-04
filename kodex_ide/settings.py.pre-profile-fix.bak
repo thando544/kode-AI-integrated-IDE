@@ -1,0 +1,123 @@
+"""Remembered preferences: theme, font size, last project. Stored as a small JSON file in the user's config folder."""
+from __future__ import annotations
+
+import json
+from copy import deepcopy
+import os
+from pathlib import Path
+from typing import Any
+
+from .providers.config import (
+    KODEX_PROVIDER_DEFAULTS,
+    PROVIDER_DEFAULTS,
+    SUPPORTED_PROVIDERS,
+)
+from .providers.ollama import DEFAULT_OLLAMA_URL
+
+DEFAULTS: dict[str, Any] = {
+    'theme': 'system',
+    'font_size': 11,
+    'last_project': '',
+    'show_chat': True,
+    'provider': PROVIDER_DEFAULTS['provider'],
+    'provider_url': PROVIDER_DEFAULTS['provider_url'],
+    'model': PROVIDER_DEFAULTS['model'],
+    'provider_profiles': {
+        'ollama': {
+            'provider_url': PROVIDER_DEFAULTS['provider_url'],
+            'model': PROVIDER_DEFAULTS['model'],
+        },
+        'kodex': {
+            'provider_url': KODEX_PROVIDER_DEFAULTS['provider_url'],
+            'model': KODEX_PROVIDER_DEFAULTS['model'],
+        },
+    },
+}
+FONT_MIN, FONT_MAX = 8, 28
+
+
+def default_path() -> Path:
+    base = Path(os.environ.get('XDG_CONFIG_HOME') or Path.home() / '.config')
+    return base / 'kodex-ide' / 'settings.json'
+
+
+class Settings:
+    def __init__(self, path: Path | None = None):
+        self.path = path or default_path()
+        self.values: dict[str, Any] = deepcopy(DEFAULTS)
+        self.load()
+
+    def load(self) -> None:
+        try:
+            stored = json.loads(self.path.read_text('utf-8'))
+        except (OSError, ValueError):
+            return  # first run, or a damaged file: keep the defaults
+        if isinstance(stored, dict):
+            for key, default in DEFAULTS.items():
+                if isinstance(stored.get(key), type(default)):
+                    self.values[key] = stored[key]
+        self.values['font_size'] = max(FONT_MIN, min(FONT_MAX, int(self.values['font_size'])))
+
+        profiles = self.values['provider_profiles']
+        provider = self.values['provider']
+        profile = profiles[provider]
+
+        profile['provider_url'] = (
+            profile.get('provider_url') or self.values['provider_url']
+        )
+        profile['model'] = profile.get('model') or self.values['model']
+
+        self.values['provider_url'] = profile['provider_url']
+        self.values['model'] = profile['model']
+
+    def save(self) -> None:
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            temporary = self.path.with_suffix('.tmp')
+            temporary.write_text(json.dumps(self.values, indent=2), encoding='utf-8')
+            os.replace(temporary, self.path)
+        except OSError:
+            pass  # preferences are a convenience; never crash because they could not be saved
+
+    def get(self, key: str) -> Any:
+        return self.values[key]
+
+    def set(self, key: str, value: Any) -> None:
+        if key not in DEFAULTS:
+            raise KeyError(key)
+
+        if key == 'font_size':
+            value = max(FONT_MIN, min(FONT_MAX, int(value)))
+
+        if key == 'provider':
+            if value not in SUPPORTED_PROVIDERS:
+                raise ValueError(f'Unsupported provider {value!r}')
+
+            self.values['provider'] = value
+            profile = self.values['provider_profiles'][value]
+            self.values['provider_url'] = profile['provider_url']
+            self.values['model'] = profile['model']
+            self.save()
+            return
+
+        if key == 'provider_url':
+            value = str(value).rstrip('/') or DEFAULTS['provider_url']
+
+        self.values[key] = value
+
+        if key in ('provider_url', 'model'):
+            provider = self.values['provider']
+            self.values['provider_profiles'][provider][key] = value
+
+        self.save()
+
+    def provider_values(self) -> dict[str, Any]:
+        provider = self.get('provider')
+        profile = self.values['provider_profiles'][provider]
+
+        return {
+            'provider': provider,
+            'provider_url': profile['provider_url'],
+            'model': profile['model'],
+        }
+

@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from kodex_ide.tools import Toolbox
 
@@ -41,6 +42,15 @@ class ToolTests(unittest.TestCase):
     def test_read_refuses_secret_and_escape(self):
         self.assertIn('error', self.tools.call('read_file', {'path': '.env'}))
         self.assertIn('error', self.tools.call('read_file', {'path': '../x'}))
+
+    def test_read_refuses_large_files(self):
+        (self.root / 'large.txt').write_bytes(b'x' * (1_048_577))
+        self.assertIn('error', self.tools.call('read_file', {'path': 'large.txt'}))
+
+    def test_directory_listing_handles_inaccessible_directory(self):
+        with patch.object(Path, 'iterdir', side_effect=PermissionError('permission denied')):
+            result = self.tools.call('list_dir', {'path': ''})
+        self.assertEqual(result['entries'], [])
 
     def test_search_skips_dependencies_and_secrets(self):
         result = self.tools.call('search_code', {'query': 'hello'})

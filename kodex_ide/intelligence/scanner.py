@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from ..safety import SKIP_DIRS, Project, is_secret_name
+from ..ignore import IgnoreMatcher
 from .cache import fingerprint
 from .classify import classify_file, evidence_scope
 from .types import FileRecord
@@ -52,6 +53,7 @@ def scan_repository(
     lang_counts: Counter[str] = Counter()
     kind_counts: Counter[str] = Counter()
     skipped: list[str] = []
+    ignored = IgnoreMatcher(project)
 
     for current, dirs, files in os.walk(project.root, followlinks=False):
         current_path = Path(current)
@@ -60,7 +62,7 @@ def scan_repository(
         for name in sorted(dirs, key=str.lower):
             child = current_path / name
             rel_dir = project.rel(child)
-            if name in SKIP_DIRS or is_secret_name(name) or child.is_symlink():
+            if name in SKIP_DIRS or is_secret_name(name) or child.is_symlink() or ignored.ignored(rel_dir, True):
                 skipped.append(rel_dir + '/')
                 continue
             keep.append(name)
@@ -92,6 +94,8 @@ def scan_repository(
             except OSError:
                 continue
             rel = project.rel(path)
+            if ignored.ignored(rel, False):
+                continue
             binary_hint = False
             skipped_reason = None
             if stat.st_size > max_file_bytes:

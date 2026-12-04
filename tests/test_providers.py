@@ -162,6 +162,18 @@ class SettingsCompatibilityTests(unittest.TestCase):
         self.assertEqual(settings.get('provider_url'), 'http://127.0.0.1:11434')
         self.assertEqual(settings.get('model'), 'qwen3:8b')
 
+    def test_kodex_profile_changes_preserve_legacy_ollama_values(self):
+        settings = Settings(self.path)
+        ollama = settings.provider_values()
+        settings.set('provider', 'kodex')
+        settings.set('provider_url', 'http://127.0.0.1:9931/v1')
+        settings.set('model', 'kodex-model')
+        self.assertEqual(settings.get('provider_url'), ollama['provider_url'])
+        self.assertEqual(settings.get('model'), ollama['model'])
+        settings.set('provider', 'ollama')
+        self.assertEqual(settings.provider_values()['provider_url'], ollama['provider_url'])
+        self.assertEqual(settings.provider_values()['model'], ollama['model'])
+
 
 class OllamaAdapterTests(unittest.TestCase):
     def setUp(self):

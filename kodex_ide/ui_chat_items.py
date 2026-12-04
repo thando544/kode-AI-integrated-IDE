@@ -18,16 +18,32 @@ class ChatItems:
     _pending_step: Gtk.Box | None = None
 
     def user(self, text: str) -> None:
+        self._assistant_message = None
+        self._assistant_text = ''
         bubble = Gtk.Label(label=text, wrap=True, xalign=0, selectable=True, max_width_chars=44, css_classes=['kodex-user'], wrap_mode=2)
         row = Gtk.Box(halign=Gtk.Align.END, margin_start=40)
         row.append(bubble)
         self._add(row)
 
     def assistant(self, text: str) -> None:
-        column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        column.append(Gtk.Label(label='KODEX', xalign=0, css_classes=['kodex-author']))
-        column.append(render_markdown(text))
-        self._add(column)
+        self._assistant_text = (
+            self._assistant_text + '\n\n' + text
+            if self._assistant_text else text
+        )
+
+        if self._assistant_message is None:
+            column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+            column.append(Gtk.Label(label='KODEX', xalign=0, css_classes=['kodex-author']))
+            column.append(render_markdown(self._assistant_text))
+            self._assistant_message = column
+            self._add(column)
+            return
+
+        column = self._assistant_message
+        body = column.get_first_child().get_next_sibling()
+        if body is not None:
+            column.remove(body)
+        column.append(render_markdown(self._assistant_text))
 
     def step(self, name: str, args: dict) -> None:
         """A one-line activity row. The outcome is added to the same row when the tool finishes."""

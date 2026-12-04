@@ -11,7 +11,7 @@ from .tools import Toolbox
 SYSTEM_PROMPT = """You are KODEX IDE, a careful coding assistant working inside one project folder on the user's computer.
 
 HOW YOU WORK
-1. Understand before you act. Your first tool call in a new task is project_overview. For architecture, dependencies, data-flow or diagrams, call architecture_report. Then use list_dir, search_code and read_file only for details the report does not already evidence. Do this before proposing any change.
+1. The IDE runs project_overview before your first response in a conversation and includes verified results in the request. Do not call it again unless you need a refreshed overview. For architecture, dependencies, data-flow or diagrams, call architecture_report. Then use list_dir, search_code and read_file only for details the report does not already evidence. Do this before proposing any change.
 2. Prefer structured repository intelligence over guessing. Findings are marked verified, inferred or unknown — keep that distinction in your answers and cite file paths and line ranges from tool evidence.
 3. Read in small pieces. read_file returns at most 200 lines; page through longer files with start and end. Never guess what a file contains. Do not re-read ranges you already have without a reason.
 4. Never edit a file you have not read in this conversation. edit_file needs old_text copied exactly from what you read. If it fails, read the file again.
@@ -28,27 +28,104 @@ Answer in plain English. Be concise. When you finish, summarize what you looked 
 
 READ_TOOLS = ('read_file',)
 EDIT_TOOLS = ('edit_file',)
-INTENT_MARKERS = ('let me ', "i'll ", 'i will ', 'i am going to ', "i'm going to ", 'next, i', 'now i ', 'now, i ')
-NUDGE = 'You said you would take an action but did not call a tool. Call the tool now. If you are finished, say so plainly and do not announce further actions.'
-MAX_NUDGES = 2
 # Tool messages must stay valid JSON. This is a character budget, not a token budget.
 MAX_TOOL_RESULT_CHARS = 12000
 _EXCERPT_CHARS = 400
 INPUT_CONTEXT_RATIO = 0.625
 CHARS_PER_TOKEN_ESTIMATE = 3
 REQUEST_OVERHEAD_TOKENS = 128
-
-def announces_action(text: str) -> bool:
-    tail = text.strip().lower()[-240:]
-    tail = tail.replace('let me know', '').replace('i will be happy', '').replace("i'll be happy", '')
-    return any(marker in tail for marker in INTENT_MARKERS) and not tail.strip().endswith('?')
-
+MAX_IDE_CONTEXT_CHARS = 6000
+MAX_OVERVIEW_CONTEXT_CHARS = 3000
 
 def _request_tokens(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
     """Estimate request tokens, including tool definitions."""
     payload = {'messages': messages, 'tools': tools}
     serialized = json.dumps(payload, ensure_ascii=False, separators=(',', ':'))
     return len(serialized) // CHARS_PER_TOKEN_ESTIMATE + REQUEST_OVERHEAD_TOKENS
+
+
+def _overview_context(overview: dict[str, Any]) -> str:
+    """Keep only high value overview fields for the first model request."""
+    if 'error' in overview:
+        return json.dumps({'error': overview['error']}, ensure_ascii=False)
+    summary = {
+        key: overview.get(key)
+        for key in (
+            'project', 'languages_by_file_count', 'ecosystems', 'package_managers',
+            'frameworks', 'entry_points', 'manifest_paths', 'files_scanned',
+            'files_indexed', 'truncated',
+        )
+        if key in overview
+    }
+    summary['top_level'] = [
+        {'path': item.get('path'), 'kind': item.get('kind')}
+        for item in overview.get('top_level', [])[:40]
+        if isinstance(item, dict)
+    ]
+    return json.dumps(summary, ensure_ascii=False, separators=(',', ':'))
+
+
+def _clip_context(value: str, limit: int, label: str) -> str:
+    if len(value) <= limit:
+        return value
+    if label == 'Repository overview':
+        # Keep the preflight result parseable when it has to be shortened.
+        for excerpt_size in range(limit, -1, -1):
+            clipped = json.dumps(
+                {'truncated': True, 'excerpt': value[:excerpt_size]},
+                ensure_ascii=False, separators=(',', ':'),
+            )
+            if len(clipped) <= limit:
+                return clipped
+        return '{}'
+    suffix = f'\n[{label} truncated to fit the model context.]'
+    if limit <= len(suffix):
+        return value[:limit]
+    return value[:max(0, limit - len(suffix))] + suffix
+
+
+def _fit_user_context(
+    task: str,
+    ide_context: str,
+    overview: str,
+    tools: list[dict[str, Any]],
+    system: dict[str, Any],
+    context_limit: int,
+) -> str:
+    """Bound first-turn user evidence so all providers stay inside the input budget."""
+    fixed = json.dumps(
+        {'messages': [system], 'tools': tools}, ensure_ascii=False, separators=(',', ':')
+    )
+    char_budget = max(
+        0,
+        (int(context_limit * INPUT_CONTEXT_RATIO) - REQUEST_OVERHEAD_TOKENS) * CHARS_PER_TOKEN_ESTIMATE
+        - len(fixed) - 256,
+    )
+    ide_context = _clip_context(ide_context, MAX_IDE_CONTEXT_CHARS, 'IDE context')
+    overview = _clip_context(overview, MAX_OVERVIEW_CONTEXT_CHARS, 'Repository overview')
+    task_limit = min(
+        len(task),
+        max(
+            0,
+            char_budget - min(len(ide_context), 1000) - min(len(overview), 1000),
+        ),
+    )
+    if task and task_limit < min(len(task), 512):
+        task_limit = min(len(task), char_budget // 2)
+    remaining = max(0, char_budget - task_limit)
+    ide_limit = min(len(ide_context), MAX_IDE_CONTEXT_CHARS, remaining // 2)
+    remaining -= ide_limit
+    overview_limit = min(len(overview), MAX_OVERVIEW_CONTEXT_CHARS, remaining)
+
+    sections = [_clip_context(task, task_limit, 'Task')]
+    if ide_context and ide_limit:
+        sections.append('IDE context:\n' + _clip_context(ide_context, ide_limit, 'IDE context'))
+    if overview and overview_limit:
+        sections.append(
+            'Verified repository evidence from project_overview tool:\n'
+            + _clip_context(overview, overview_limit, 'Repository overview')
+        )
+    return '\n\n'.join(sections)
 
 
 def _message_groups(messages: list[dict[str, Any]]) -> list[list[dict[str, Any]]]:
@@ -147,17 +224,34 @@ Listener = Callable[[AgentEvent], None]
 
 
 class Agent:
-    def __init__(self, provider: ChatProvider, model: str, toolbox: Toolbox, approve: Approver, listener: Listener,
-                 max_steps: int = 16, context: int = 16384, log: Callable[[dict[str, Any]], None] | None = None,
-                 edit_guard: Callable[[str], str | None] | None = None):
+    def __init__(
+        self,
+        provider: ChatProvider,
+        model: str,
+        toolbox: Toolbox,
+        approve: Approver,
+        listener: Listener,
+        max_steps: int = 16,
+        context: int = 16384,
+        log: Callable[[dict[str, Any]], None] | None = None,
+        edit_guard: Callable[[str], str | None] | None = None,
+    ):
         self.provider = self.client = provider
         self.model, self.toolbox = model, toolbox
         self.approve, self.listener = approve, listener
-        self.max_steps, self.context, self.log = max_steps, context, log
+
+        provider_limit = getattr(provider, 'context_limit', None)
+        effective_context = min(context, provider_limit) if provider_limit else context
+        self.max_steps, self.context, self.log = max_steps, effective_context, log
+
         self.edit_guard = edit_guard
-        self.messages: list[dict[str, Any]] = [{'role': 'system', 'content': SYSTEM_PROMPT}]
+        self.messages: list[dict[str, Any]] = [
+            {'role': 'system', 'content': SYSTEM_PROMPT}
+        ]
         self.read_paths: set[str] = set()
         self.stop_requested = False
+        self._preflight_overview: dict[str, Any] | None = None
+        self._preflight_pending = False
 
     def stop(self) -> None:
         self.stop_requested = True
@@ -168,42 +262,110 @@ class Agent:
             self.log({'kind': kind, 'text': text, **data})
         self.listener(event)
 
-    def run(self, task: str) -> None:
+    def run(self, task: str, ide_context: str | None = None) -> None:
         self.stop_requested = False
-        self.messages.append({'role': 'user', 'content': task})
         if self.log:
             self.log({'kind': 'user', 'text': task, 'model': self.model})
-        nudges = 0
+        # Establish real repository evidence before the first model response. The
+        # model still chooses any follow-up tools, but cannot claim it inspected
+        # the project without this read-only overview having run.
+        if len(self.messages) == 1:
+            name = 'project_overview'
+            args: dict[str, Any] = {}
+            self._emit('tool_call', name, args=args)
+            try:
+                overview = self.toolbox.call(name, args)
+            except Exception as error:
+                overview = {'error': f'project_overview failed: {error}'}
+            self._preflight_overview = overview
+            self._preflight_pending = True
+            self._emit('tool_result', name, result=overview)
+            overview_context = _overview_context(overview)
+        else:
+            overview_context = ''
+        tools = self.toolbox.specs()
+        user_content = _fit_user_context(
+            task, ide_context or '', overview_context, tools, self.messages[0], self.context
+        )
+        self.messages.append({'role': 'user', 'content': user_content})
+
         for _step in range(self.max_steps):
             if self.stop_requested:
                 self._emit('done', 'Stopped.')
                 return
+
             try:
-                message = self.provider.chat(self.model, self.messages, self.toolbox.specs(), self.context)
+                request_messages = self.messages
+                request_messages = compact_messages(self.messages, tools, self.context)
+
+                message = self.provider.chat(
+                    self.model,
+                    request_messages,
+                    tools,
+                    self.context,
+                )
+
             except ProviderError as error:
+                self._preflight_pending = False
                 self._emit('error', str(error))
                 return
+
             stats = message.pop('_stats', {})
-            self.messages.append({k: v for k, v in message.items() if k in ('role', 'content', 'tool_calls')})
+
+            estimated_prompt_tokens = _request_tokens(
+                request_messages,
+                tools,
+            )
+
+            stats.update({
+                'estimated_prompt_tokens': estimated_prompt_tokens,
+                'input_budget_tokens': int(self.context * INPUT_CONTEXT_RATIO),
+                'context_limit': self.context,
+                'messages_sent': len(request_messages),
+                'messages_retained': len(self.messages),
+            })
+
+            if self.log:
+                self.log({
+                    'kind': 'provider_stats',
+                    'model': self.model,
+                    **stats,
+                })
+
+            self.messages.append({
+                k: v for k, v in message.items()
+                if k in ('role', 'content', 'tool_calls')
+            })
+
             content = (message.get('content') or '').strip()
             calls = message.get('tool_calls') or []
+
             if content:
                 self._emit('assistant', content, stats=stats)
+
             if not calls:
-                if content and nudges < MAX_NUDGES and announces_action(content):
-                    nudges += 1
-                    self._emit('nudge', NUDGE)
-                    self.messages.append({'role': 'user', 'content': NUDGE})
-                    continue
+                self._preflight_pending = False
                 self._emit('done', 'Finished.')
                 return
+
             for call in calls:
                 if self.stop_requested:
+                    self._preflight_pending = False
                     self._emit('done', 'Stopped.')
                     return
+
                 function = call.get('function', {})
-                self._handle(str(function.get('name', '')), function.get('arguments') or {})
-        self._emit('done', f'Stopped after {self.max_steps} steps. Ask me to continue if the task is not finished.')
+                self._handle(
+                    str(function.get('name', '')),
+                    function.get('arguments') or {},
+                )
+            self._preflight_pending = False
+
+        self._emit(
+            'done',
+            f'Stopped after {self.max_steps} steps. '
+            'Ask me to continue if the task is not finished.',
+        )
 
     def _handle(self, name: str, args: Any) -> None:
         if isinstance(args, str):
@@ -218,6 +380,8 @@ class Agent:
             result = {'error': blocked}
         elif name in EDIT_TOOLS and str(args.get('path', '')) not in self.read_paths:
             result = {'error': 'You have not read that file yet. Call read_file on it first, then copy old_text exactly from what you read.'}
+        elif name == 'project_overview' and self._preflight_pending and self._preflight_overview is not None:
+            result = self._preflight_overview
         elif self.toolbox.needs_approval(name):
             preview = self.toolbox.preview(name, args)
             self._emit('approval', name, args=args, preview=preview)

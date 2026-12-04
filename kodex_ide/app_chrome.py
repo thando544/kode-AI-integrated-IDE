@@ -55,6 +55,7 @@ class ChromeActions:
         """True keeps the window open while a question is on screen."""
         unsaved = self.editor.unsaved()  # type: ignore[attr-defined]
         if not unsaved:
+            self.tree.close()  # type: ignore[attr-defined]
             return False
         names = ', '.join(unsaved[:4]) + ('…' if len(unsaved) > 4 else '')
         ask(self, 'Quit with unsaved changes?', f'These files have changes that are not saved: {names}',  # type: ignore[arg-type]
@@ -68,4 +69,5 @@ class ChromeActions:
             if self.editor.unsaved():  # type: ignore[attr-defined]
                 return  # a save was refused (for example the file changed on disk), so stay open and lose nothing
         if choice in ('save', 'quit'):
+            self.tree.close()  # type: ignore[attr-defined]
             self.destroy()  # type: ignore[attr-defined]

@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kodex_ide.agent import MAX_TOOL_RESULT_CHARS, Agent
+from kodex_ide.agent import MAX_TOOL_RESULT_CHARS, Agent, compact_messages, _request_tokens
 from kodex_ide.providers import ProviderError
 from kodex_ide.tools import Toolbox
 
@@ -15,8 +15,10 @@ class ScriptedClient:
 
     def __init__(self, replies):
         self.replies = list(replies)
+        self.requests = []
 
     def chat(self, model, messages, tools, context=0, temperature=0.2):
+        self.requests.append({'messages': messages, 'tools': tools})
         if not self.replies:
             raise ProviderError('no more scripted replies')
         reply = dict(self.replies.pop(0))
@@ -49,7 +51,7 @@ class AgentTests(unittest.TestCase):
     def test_edit_before_read_is_refused(self):
         self.agent([{'tool_calls': [EDIT]}, {'content': 'ok'}]).run('change it')
         self.assertIn('return "hi"', self.target.read_text())
-        results = [e.data['result'] for e in self.events if e.kind == 'tool_result']
+        results = [e.data['result'] for e in self.events if e.kind == 'tool_result' and e.text == 'edit_file']
         self.assertIn('not read', results[0]['error'])
 
     def test_read_then_edit_with_approval(self):
@@ -76,21 +78,74 @@ class AgentTests(unittest.TestCase):
         self.assertIn('return "hi"', self.target.read_text())
         self.assertTrue(any(e.kind == 'declined' for e in self.events))
 
-    def test_announced_action_without_tool_call_is_nudged_once_then_acts(self):
+    def test_announced_action_without_tool_call_finishes_without_retry(self):
         agent = self.agent([
-            {'tool_calls': [call('read_file', path='src/app.py')]},
             {'content': 'I will fix this by changing the return. Let me make that change.'},
-            {'tool_calls': [EDIT]},
-            {'content': 'Fixed.'},
         ])
         agent.run('change it')
-        self.assertIn('return "hello"', self.target.read_text())
-        self.assertEqual([e.kind for e in self.events].count('nudge'), 1)
+        self.assertIn('return "hi"', self.target.read_text())
+        self.assertEqual([e.kind for e in self.events].count('nudge'), 0)
+        self.assertEqual(self.events[-1].kind, 'done')
 
-    def test_nudges_are_bounded(self):
-        agent = self.agent([{'content': "Let me do that now."}] * 6)
+    def test_first_response_runs_project_overview_before_provider_call(self):
+        client = ScriptedClient([{'content': 'This project uses Python.'}])
+        agent = Agent(client, 'test', self.tools, lambda *_: True, self.events.append)
+        agent.run('What is in this project?')
+
+        self.assertEqual([event.kind for event in self.events[:2]], ['tool_call', 'tool_result'])
+        self.assertEqual(self.events[0].text, 'project_overview')
+        sent_user = next(message for message in client.requests[0]['messages'] if message['role'] == 'user')
+        self.assertIn('Verified repository evidence from project_overview tool', sent_user['content'])
+        encoded = sent_user['content'].split('Verified repository evidence from project_overview tool:\n', 1)[1]
+        json.loads(encoded)
+
+    def test_overview_runs_once_per_conversation_and_refreshes_on_a_later_turn(self):
+        class CountingTools(Toolbox):
+            overview_calls = 0
+
+            def call(self, name, args):
+                if name == 'project_overview':
+                    self.overview_calls += 1
+                return super().call(name, args)
+
+        tools = CountingTools(self.tools.project)
+        client = ScriptedClient([
+            {'tool_calls': [call('project_overview')]},
+            {'content': 'The overview is available.'},
+            {'tool_calls': [call('project_overview')]},
+        ])
+        agent = Agent(client, 'test', tools, lambda *_: True, self.events.append)
+        agent.run('Explain the project')
+        self.assertEqual(tools.overview_calls, 1)
+        agent.run('Refresh the repository overview')
+        self.assertEqual(tools.overview_calls, 2)
+
+    def test_first_request_fits_context_budget_for_provider_without_declared_limit(self):
+        client = ScriptedClient([{'content': 'done'}])
+        agent = Agent(client, 'test', self.tools, lambda *_: True, self.events.append, context=8192)
+        agent.run('Please inspect this project. ' * 2000, ide_context='editor context ' * 2000)
+        request = client.requests[0]
+        self.assertLessEqual(
+            _request_tokens(request['messages'], request['tools']),
+            int(8192 * 0.625),
+        )
+
+    def test_small_context_keeps_the_user_task_and_respects_input_budget(self):
+        client = ScriptedClient([{'content': 'done'}])
+        agent = Agent(client, 'test', self.tools, lambda *_: True, self.events.append, context=4096)
+        task = 'Explain the authentication flow.'
+        agent.run(task, ide_context='editor context ' * 2000)
+        request = client.requests[0]
+        user = next(message['content'] for message in request['messages'] if message['role'] == 'user')
+        self.assertIn(task, user)
+        self.assertLessEqual(_request_tokens(request['messages'], request['tools']), int(4096 * 0.625))
+
+    def test_action_announcement_does_not_trigger_extra_model_calls(self):
+        client = ScriptedClient([{'content': 'Let me do that now.'}] * 6)
+        agent = Agent(client, 'test', self.tools, lambda *_: True, self.events.append)
         agent.run('change it')
-        self.assertEqual([e.kind for e in self.events].count('nudge'), 2)
+        self.assertEqual(len(client.replies), 5)
+        self.assertEqual([e.kind for e in self.events].count('nudge'), 0)
         self.assertEqual(self.events[-1].kind, 'done')
 
     def test_polite_closer_is_not_nudged(self):
@@ -158,7 +213,7 @@ class AgentTests(unittest.TestCase):
             {'content': 'done'},
         ])
         agent.run('look')
-        event = next(e for e in self.events if e.kind == 'tool_result')
+        event = next(e for e in self.events if e.kind == 'tool_result' and e.text == 'list_dir')
         stored = agent.messages[-2]['content']
         self.assertEqual(agent.messages[-2]['role'], 'tool')
         self.assertEqual(stored, json.dumps(event.data['result']))
@@ -187,7 +242,7 @@ class AgentTests(unittest.TestCase):
             {'content': 'done'},
         ]), 'test', tools, lambda *_: True, self.events.append)
         agent.run('read it')
-        event = next(e for e in self.events if e.kind == 'tool_result')
+        event = next(e for e in self.events if e.kind == 'tool_result' and e.text == 'read_file')
         self.assertEqual(event.data['result'], huge)
         self.assertGreater(len(json.dumps(event.data['result'])), MAX_TOOL_RESULT_CHARS)
         stored = json.loads(agent.messages[-2]['content'])
@@ -217,7 +272,7 @@ class AgentTests(unittest.TestCase):
             {'content': 'done'},
         ]), 'test', tools, lambda *_: True, self.events.append)
         agent.run('architecture')
-        event = next(e for e in self.events if e.kind == 'tool_result')
+        event = next(e for e in self.events if e.kind == 'tool_result' and e.text == 'architecture_report')
         self.assertEqual(event.data['result'], huge)
         stored = json.loads(agent.messages[-2]['content'])
         self.assertTrue(stored['truncated'])
@@ -250,6 +305,120 @@ class AgentTests(unittest.TestCase):
         agent.run('change greeting')
         self.assertEqual(asked, ['edit_file'])
         self.assertIn('return "hello"', self.target.read_text())
+
+
+    def test_compaction_preserves_system_and_latest_user_request(self):
+        system = {'role': 'system', 'content': 'System instructions'}
+        old_user = {'role': 'user', 'content': 'old context ' * 1000}
+        latest_user = {'role': 'user', 'content': 'Fix the login bug'}
+
+        compacted = compact_messages(
+            [system, old_user, latest_user],
+            [],
+            1024,
+        )
+
+        self.assertEqual(compacted[0], system)
+        self.assertEqual(compacted[-1], latest_user)
+        self.assertNotIn(old_user, compacted)
+
+    def test_compaction_keeps_tool_calls_and_results_together(self):
+        system = {'role': 'system', 'content': 'Instructions'}
+        old_user = {'role': 'user', 'content': 'Inspect the project'}
+        assistant = {
+            'role': 'assistant',
+            'content': '',
+            'tool_calls': [
+                call('read_file', path='src/app.py'),
+                call('list_dir', path='src'),
+            ],
+        }
+        results = [
+            {'role': 'tool', 'tool_name': 'read_file', 'content': '{"ok": true}'},
+            {'role': 'tool', 'tool_name': 'list_dir', 'content': '{"files": []}'},
+        ]
+        latest_user = {'role': 'user', 'content': 'Now fix the bug'}
+
+        compacted = compact_messages(
+            [system, old_user, assistant, *results, latest_user],
+            [],
+            8192,
+        )
+
+        self.assertIn(assistant, compacted)
+        self.assertIn(results[0], compacted)
+        self.assertIn(results[1], compacted)
+        self.assertEqual(compacted[-1], latest_user)
+
+        assistant_index = compacted.index(assistant)
+        self.assertEqual(
+            compacted[assistant_index + 1:assistant_index + 3],
+            results,
+        )
+
+    def test_compaction_excludes_incomplete_tool_call_groups(self):
+        system = {'role': 'system', 'content': 'Instructions'}
+        incomplete = {
+            'role': 'assistant',
+            'content': '',
+            'tool_calls': [call('read_file', path='src/app.py')],
+        }
+        latest_user = {'role': 'user', 'content': 'Continue with the fix'}
+
+        compacted = compact_messages(
+            [system, incomplete, latest_user],
+            [],
+            8192,
+        )
+
+        self.assertEqual(compacted, [system, latest_user])
+
+    def test_tool_definitions_count_towards_context_budget(self):
+        system = {'role': 'system', 'content': 'Instructions'}
+        old_user = {'role': 'user', 'content': 'x' * 900}
+        latest_user = {'role': 'user', 'content': 'Fix the bug'}
+
+        messages = [system, old_user, latest_user]
+        large_tools = [
+            {'type': 'function', 'function': {
+                'name': 'large_tool',
+                'description': 'x' * 1200,
+            }}
+        ]
+
+        without_tools = compact_messages(messages, [], 1024)
+        with_tools = compact_messages(messages, large_tools, 1024)
+
+        self.assertIn(old_user, without_tools)
+        self.assertNotIn(old_user, with_tools)
+        self.assertEqual(with_tools[0], system)
+        self.assertEqual(with_tools[-1], latest_user)
+
+    def test_agent_respects_provider_context_limit(self):
+        provider = ScriptedClient([])
+        provider.context_limit = 8192
+
+        agent = Agent(
+            provider,
+            'test',
+            self.tools,
+            lambda *_: True,
+            self.events.append,
+            context=16384,
+        )
+
+        self.assertEqual(agent.context, 8192)
+
+        smaller_agent = Agent(
+            provider,
+            'test',
+            self.tools,
+            lambda *_: True,
+            self.events.append,
+            context=4096,
+        )
+
+        self.assertEqual(smaller_agent.context, 4096)
 
 
 if __name__ == '__main__':

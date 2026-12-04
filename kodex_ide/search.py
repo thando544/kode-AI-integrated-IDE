@@ -9,6 +9,7 @@ import re
 from bisect import bisect_left
 
 from .safety import SKIP_DIRS, Project, is_secret_name
+from .ignore import IgnoreMatcher
 
 MAX_MATCHES = 5000
 MAX_FILES = 5000
@@ -96,14 +97,18 @@ def rank_files(paths: list[str], query: str, limit: int = 40) -> list[str]:
 def project_files(project: Project, limit: int = MAX_FILES) -> list[str]:
     """Paths of the files the explorer would show, relative to the project, sorted. Secrets, symlinks and dependency folders are left out."""
     found: list[str] = []
+    ignored = IgnoreMatcher(project)
     for folder, dirs, files in os.walk(project.root, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not is_secret_name(d) and not os.path.islink(os.path.join(folder, d)))
+        dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not is_secret_name(d)
+                         and not os.path.islink(os.path.join(folder, d))
+                         and not ignored.ignored(os.path.relpath(os.path.join(folder, d), project.root).replace(os.sep, '/'), True))
         base = os.path.relpath(folder, project.root)
         for name in sorted(files):
             full = os.path.join(folder, name)
-            if is_secret_name(name) or os.path.islink(full):
+            rel = os.path.relpath(full, project.root).replace(os.sep, '/')
+            if is_secret_name(name) or os.path.islink(full) or ignored.ignored(rel, False):
                 continue
-            found.append(name if base == '.' else f'{base.replace(os.sep, "/")}/{name}')
+            found.append(rel)
             if len(found) >= limit:
                 return sorted(found, key=str.lower)
     return sorted(found, key=str.lower)

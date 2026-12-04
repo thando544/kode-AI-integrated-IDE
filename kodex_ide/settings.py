@@ -2,11 +2,16 @@
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 import os
 from pathlib import Path
 from typing import Any
 
-from .providers.config import PROVIDER_DEFAULTS, SUPPORTED_PROVIDERS
+from .providers.config import (
+    KODEX_PROVIDER_DEFAULTS,
+    PROVIDER_DEFAULTS,
+    SUPPORTED_PROVIDERS,
+)
 from .providers.ollama import DEFAULT_OLLAMA_URL
 
 DEFAULTS: dict[str, Any] = {
@@ -14,10 +19,19 @@ DEFAULTS: dict[str, Any] = {
     'font_size': 11,
     'last_project': '',
     'show_chat': True,
-    # Provider selection. Missing keys in old settings.json keep these defaults (still Ollama).
     'provider': PROVIDER_DEFAULTS['provider'],
     'provider_url': PROVIDER_DEFAULTS['provider_url'],
     'model': PROVIDER_DEFAULTS['model'],
+    'provider_profiles': {
+        'ollama': {
+            'provider_url': PROVIDER_DEFAULTS['provider_url'],
+            'model': PROVIDER_DEFAULTS['model'],
+        },
+        'kodex': {
+            'provider_url': KODEX_PROVIDER_DEFAULTS['provider_url'],
+            'model': KODEX_PROVIDER_DEFAULTS['model'],
+        },
+    },
 }
 FONT_MIN, FONT_MAX = 8, 28
 
@@ -30,7 +44,7 @@ def default_path() -> Path:
 class Settings:
     def __init__(self, path: Path | None = None):
         self.path = path or default_path()
-        self.values: dict[str, Any] = dict(DEFAULTS)
+        self.values: dict[str, Any] = deepcopy(DEFAULTS)
         self.load()
 
     def load(self) -> None:
@@ -38,11 +52,53 @@ class Settings:
             stored = json.loads(self.path.read_text('utf-8'))
         except (OSError, ValueError):
             return  # first run, or a damaged file: keep the defaults
-        if isinstance(stored, dict):
-            for key, default in DEFAULTS.items():
-                if isinstance(stored.get(key), type(default)):
-                    self.values[key] = stored[key]
-        self.values['font_size'] = max(FONT_MIN, min(FONT_MAX, int(self.values['font_size'])))
+
+        if not isinstance(stored, dict):
+            return
+
+        # Keep legacy top-level provider_url/model as the Ollama preferences.
+        legacy_provider = stored.get('provider', DEFAULTS['provider'])
+        legacy_url = stored.get('provider_url', DEFAULTS['provider_url'])
+        legacy_model = stored.get('model', DEFAULTS['model'])
+
+        for key, default in DEFAULTS.items():
+            if key == 'provider_profiles':
+                continue
+            if isinstance(stored.get(key), type(default)):
+                self.values[key] = stored[key]
+
+        self.values['font_size'] = max(
+            FONT_MIN, min(FONT_MAX, int(self.values['font_size']))
+        )
+
+        profiles = deepcopy(DEFAULTS['provider_profiles'])
+        stored_profiles = stored.get('provider_profiles')
+
+        if isinstance(stored_profiles, dict):
+            for provider, saved_profile in stored_profiles.items():
+                if provider not in SUPPORTED_PROVIDERS or not isinstance(saved_profile, dict):
+                    continue
+                for key in ('provider_url', 'model'):
+                    value = saved_profile.get(key)
+                    if isinstance(value, str) and value:
+                        profiles[provider][key] = value
+
+        else:
+            # Migrate older settings files: their URL/model belonged to
+            # whichever provider was selected when they were saved.
+            if legacy_provider in SUPPORTED_PROVIDERS:
+                profiles[legacy_provider]['provider_url'] = (
+                    str(legacy_url).rstrip('/') or
+                    profiles[legacy_provider]['provider_url']
+                )
+                profiles[legacy_provider]['model'] = str(legacy_model)
+
+        self.values['provider_profiles'] = profiles
+
+        # Preserve the legacy fields instead of replacing them when the
+        # user switches to KODEX.
+        self.values['provider_url'] = legacy_url
+        self.values['model'] = legacy_model
 
     def save(self) -> None:
         try:
@@ -59,19 +115,45 @@ class Settings:
     def set(self, key: str, value: Any) -> None:
         if key not in DEFAULTS:
             raise KeyError(key)
+
         if key == 'font_size':
             value = max(FONT_MIN, min(FONT_MAX, int(value)))
-        if key == 'provider' and value not in SUPPORTED_PROVIDERS:
-            raise ValueError(f'Unsupported provider {value!r}')
+
+        if key == 'provider':
+            if value not in SUPPORTED_PROVIDERS:
+                raise ValueError(f'Unsupported provider {value!r}')
+
+            self.values['provider'] = value
+            self.save()
+            return
+
+        provider = self.values['provider']
+
         if key == 'provider_url':
-            value = str(value).rstrip('/') or DEFAULT_OLLAMA_URL
-        self.values[key] = value
+            fallback = (
+                KODEX_PROVIDER_DEFAULTS['provider_url']
+                if provider == 'kodex'
+                else PROVIDER_DEFAULTS['provider_url']
+            )
+            value = str(value).rstrip('/') or fallback
+
+        if key in ('provider_url', 'model'):
+            self.values['provider_profiles'][provider][key] = value
+
+            # Keep the legacy top-level values representing Ollama.
+            if provider == 'ollama':
+                self.values[key] = value
+        else:
+            self.values[key] = value
+
         self.save()
 
     def provider_values(self) -> dict[str, Any]:
-        """Subset used to construct a ChatProvider."""
+        provider = self.get('provider')
+        profile = self.values['provider_profiles'][provider]
+
         return {
-            'provider': self.get('provider'),
-            'provider_url': self.get('provider_url'),
-            'model': self.get('model'),
+            'provider': provider,
+            'provider_url': profile['provider_url'],
+            'model': profile['model'],
         }

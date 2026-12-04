@@ -20,6 +20,8 @@ class ChatPanel(ChatItems, Gtk.Box):
         self.on_send, self.on_new = on_send, on_new
         self.set_size_request(400, -1)
         self._spinner_id = 0
+        self._assistant_message = None
+        self._assistant_text = ''
         self._build_header()
         self.transcript = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=12, margin_bottom=12, margin_start=14, margin_end=14)
         self.scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)

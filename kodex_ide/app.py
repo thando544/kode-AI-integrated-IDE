@@ -19,6 +19,9 @@ from .app_project import ProjectActions  # noqa: E402
 from .controller import Controller  # noqa: E402
 from .documents import Documents  # noqa: E402
 from .providers import ProviderError, create_provider_from_settings  # noqa: E402
+from .providers.kodex import PROVIDER_ID as KODEX_PROVIDER_ID  # noqa: E402
+from .providers.ollama import PROVIDER_ID as OLLAMA_PROVIDER_ID  # noqa: E402
+
 from .safety import Project  # noqa: E402
 from .settings import Settings  # noqa: E402
 from .ui_chat import ChatPanel  # noqa: E402
@@ -55,7 +58,8 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
         self.chat = ChatPanel(lambda text: self.controller.send(text), lambda: self.controller.stop(), lambda: self.controller.new_conversation())
         self.controller = Controller(
             self.provider, self.chat, self.open_file, self.reload_tree, self.edit_guard, self.assistant_edited,
-            model=str(self.settings.get('model')),
+            model=str(self.settings.provider_values()['model']),
+            editor_context=self._agent_editor_context,
         )
         self.title_widget = Adw.WindowTitle(title='KODEX IDE', subtitle='No project open')
         self.menu = AppearanceMenu(self.choose_theme, self.change_font)
@@ -77,12 +81,66 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
         if start:
             self.open_project(start)
 
+    def _agent_editor_context(self) -> str:
+        lines = []
+
+        if self.project is None:
+            return (
+                'IDE CONTEXT (captured when the request was sent)\n'
+                'No project is currently open.'
+            )
+
+        lines.append(f'Project root: {self.project.root}')
+
+        rel = self.editor.current()
+        if not rel:
+            lines.append('Active editor file: none')
+            return 'IDE CONTEXT (captured when the request was sent)\n' + '\n'.join(lines)
+
+        view = self.editor.view_for(rel)
+        if view is None:
+            lines.append(f'Active editor file: {rel}')
+            return 'IDE CONTEXT (captured when the request was sent)\n' + '\n'.join(lines)
+
+        document = self.docs.open.get(rel) if self.docs else None
+        source = view.text()
+        cursor_line, cursor_column = view.cursor
+
+        lines.extend([
+            f'Active editor file: {rel}',
+            f'Language: {view.language_name or "unknown"}',
+            f'Cursor: line {cursor_line}, column {cursor_column}',
+            f'Unsaved changes: {"yes" if document and document.dirty else "no"}',
+            'Active editor contents:',
+        ])
+
+        if len(source) > 6000:
+            source = source[:6000] + (
+                '\n\n[Editor context truncated. '
+                'Use read_file to inspect the remaining contents.]'
+            )
+
+        lines.append(source or '[The active file is empty.]')
+        return 'IDE CONTEXT (captured when the request was sent)\n' + '\n'.join(lines)
+
     def _layout(self) -> Adw.ToolbarView:
         header = Adw.HeaderBar(title_widget=self.title_widget)
         open_button = Gtk.Button(label='Open Folder', tooltip_text='Open a project folder (Ctrl+O)')
         open_button.connect('clicked', lambda *_: self.choose_folder())
         header.pack_start(open_button)
-        self.model_dropdown = Gtk.DropDown.new_from_strings([str(self.settings.get('model'))])
+        self.provider_ids = [OLLAMA_PROVIDER_ID, KODEX_PROVIDER_ID]
+        provider_names = ['Ollama', 'KODEX (llama.cpp)']
+
+        self.provider_dropdown = Gtk.DropDown.new_from_strings(provider_names)
+        self.provider_dropdown.set_selected(
+            self.provider_ids.index(str(self.settings.get('provider')))
+        )
+        self.provider_dropdown.connect('notify::selected', self._provider_changed)
+        header.pack_end(self.provider_dropdown)
+
+        self.model_dropdown = Gtk.DropDown.new_from_strings([
+            str(self.settings.provider_values()['model'])
+        ])
         self.model_dropdown.connect('notify::selected', self._model_changed)
         header.pack_end(self.model_dropdown)
         header.pack_end(self.menu)
@@ -94,33 +152,94 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
         return view
 
     def _refresh_models(self) -> None:
+        provider = self.provider
+
         def work() -> None:
             try:
-                names = self.provider.models()
+                names = provider.models()
             except ProviderError as error:
-                GLib.idle_add(self.status.say, str(error))
+                GLib.idle_add(self._model_load_failed, provider, str(error))
                 return
-            GLib.idle_add(self._set_models, names)
+
+            GLib.idle_add(self._set_models, provider, names)
 
         threading.Thread(target=work, daemon=True).start()
 
-    def _set_models(self, names: list[str]) -> bool:
-        if names:
-            self.model_dropdown.set_model(Gtk.StringList.new(names))
-            preferred = str(self.settings.get('model'))
-            if preferred in names:
-                self.model_dropdown.set_selected(names.index(preferred))
+    def _model_load_failed(self, provider, message: str) -> bool:
+        if provider is self.provider:
+            self.status.say(message)
         return False
+
+    def _set_models(self, provider, names: list[str]) -> bool:
+        # Ignore stale results if the user switched providers meanwhile.
+        if provider is not self.provider:
+            return False
+
+        if not names:
+            self.status.say('No models found for the selected provider.')
+            return False
+
+        self.model_dropdown.set_model(Gtk.StringList.new(names))
+
+        preferred = str(self.settings.provider_values()['model'])
+        selected = names.index(preferred) if preferred in names else 0
+        self.model_dropdown.set_selected(selected)
+
+        item = self.model_dropdown.get_selected_item()
+        if item is not None:
+            model = item.get_string()
+            self.controller.set_model(model)
+            self.settings.set('model', model)
+
+        return False
+
+    def _provider_changed(self, *_args: Any) -> None:
+        if self.controller.busy:
+            current = self.provider_ids.index(
+                str(self.settings.get('provider'))
+            )
+            self.provider_dropdown.set_selected(current)
+            self.status.say(
+                'Wait for the current request to finish before switching providers.'
+            )
+            return
+
+        selected = self.provider_dropdown.get_selected()
+        if selected >= len(self.provider_ids):
+            return
+
+        provider_id = self.provider_ids[selected]
+
+        if provider_id == self.settings.get('provider'):
+            return
+
+        try:
+            self.settings.set('provider', provider_id)
+            preferred_model = str(self.settings.provider_values()['model'])
+            new_provider = create_provider_from_settings(
+                self.settings.provider_values()
+            )
+
+            self.provider = new_provider
+            self.client = new_provider
+            self.controller.set_provider(new_provider)
+            self.controller.set_model(preferred_model)
+            self.model_dropdown.set_model(Gtk.StringList.new([preferred_model]))
+            self.model_dropdown.set_selected(0)
+
+        except (ProviderError, ValueError, RuntimeError) as error:
+            self.status.say(f'Could not switch provider: {error}')
+            return
+
+        self.status.say(f'Switched to {provider_id}. Loading models...')
+        self._refresh_models()
 
     def _model_changed(self, *_args: Any) -> None:
         item = self.model_dropdown.get_selected_item()
         if item is not None:
             model = item.get_string()
             self.controller.set_model(model)
-            try:
-                self.settings.set('model', model)
-            except (KeyError, ValueError, TypeError):
-                pass
+            self.settings.set('model', model)
 
 
 class Application(Adw.Application):

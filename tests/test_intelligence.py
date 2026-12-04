@@ -69,6 +69,15 @@ class ScannerTests(unittest.TestCase):
         record = next(item for item in scan.files if item.path == 'blob.bin')
         self.assertEqual(record.skipped_reason, 'too_large')
 
+    def test_gitignored_files_and_directories_are_not_indexed(self):
+        (self.root / '.gitignore').write_text('generated/\n*.local.py\n')
+        (self.root / 'generated').mkdir()
+        (self.root / 'generated' / 'module.py').write_text('ignored = True\n')
+        (self.root / 'private.local.py').write_text('ignored = True\n')
+        paths = {item.path for item in scan_repository(self.project).files}
+        self.assertNotIn('generated/module.py', paths)
+        self.assertNotIn('private.local.py', paths)
+
     def test_scan_limit_truncation(self):
         for index in range(30):
             (self.root / f'f{index}.py').write_text('x = 1\n')

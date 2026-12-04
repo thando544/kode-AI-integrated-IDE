@@ -17,13 +17,14 @@ from .ui_chat import ChatPanel
 class Controller:
     def __init__(self, provider: ChatProvider, chat: ChatPanel, show_file: Callable[..., None], reload_tree: Callable[[], None],
                  edit_guard: Callable[[str], str | None] | None = None, on_assistant_edit: Callable[[str], None] | None = None,
-                 model: str = 'qwen3:8b'):
+                 model: str = 'qwen3:8b', editor_context: Callable[[], str] | None = None):
         self.provider = self.client = provider
         self.chat = chat
         self.show_file, self.reload_tree = show_file, reload_tree
         # edit_guard runs on the agent thread and only reads state. on_assistant_edit runs on the UI thread.
         self.edit_guard, self.on_assistant_edit = edit_guard, on_assistant_edit
         self.model = model
+        self.editor_context = editor_context
         self.chat.set_model(model)
         self.project: Project | None = None
         self.log: SessionLog | None = None
@@ -33,6 +34,13 @@ class Controller:
     def set_project(self, project: Project) -> None:
         self.project = project
         self.log = SessionLog(project=project.name)
+        self.agent = None
+
+    def set_provider(self, provider: ChatProvider) -> None:
+        if self.busy:
+            raise RuntimeError('Cannot switch providers while a request is running.')
+
+        self.provider = self.client = provider
         self.agent = None
 
     def set_model(self, model: str) -> None:
@@ -55,13 +63,18 @@ class Controller:
             self.agent = Agent(self.provider, self.model, Toolbox(self.project), self._approve, self._on_event, log=self.log,
                                edit_guard=self.edit_guard)
         self.chat.user(text)
+        # Capture GTK editor state on the main thread, never from the worker.
+        ide_context = self.editor_context() if self.editor_context else None
         self.busy = True
         self.chat.set_busy(True)
         agent = self.agent
 
         def work() -> None:
             try:
-                agent.run(text)
+                if ide_context:
+                    agent.run(text, ide_context=ide_context)
+                else:
+                    agent.run(text)
             finally:
                 GLib.idle_add(self._finished)
 

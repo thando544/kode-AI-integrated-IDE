@@ -11,6 +11,7 @@ from typing import Any
 from .common import MAX_READ_LINES, ToolError, clip, int_arg, read_text
 from .intelligence import RepositoryIntelligence
 from .safety import SKIP_DIRS, Project, is_secret_name
+from .ignore import IgnoreMatcher
 
 MAX_ENTRIES = 200
 MAX_MATCHES = 40
@@ -30,6 +31,7 @@ def list_dir(project: Project, args: dict[str, Any]) -> dict[str, Any]:
     depth = int_arg(args.get('depth'), 1, 1, 3)
     entries: list[dict[str, Any]] = []
     truncated = False
+    ignored = IgnoreMatcher(project)
     queue: list[tuple[Path, int]] = [(base, 0)]
     while queue and not truncated:
         directory, level = queue.pop(0)
@@ -48,11 +50,20 @@ def list_dir(project: Project, args: dict[str, Any]) -> dict[str, Any]:
                 entries.append({'path': rel, 'kind': 'symlink'})
             elif child.is_dir():
                 skip = child.name in SKIP_DIRS
+                if ignored.ignored(rel, True):
+                    continue
                 entries.append({'path': rel + '/', 'kind': 'dir', **({'contents': 'skipped'} if skip else {})})
                 if not skip and level + 1 < depth:
                     queue.append((child, level + 1))
             elif child.is_file():
-                entries.append({'path': rel, 'kind': 'file', 'bytes': child.stat().st_size})
+                if ignored.ignored(rel, False):
+                    continue
+                try:
+                    size = child.stat().st_size
+                except OSError:
+                    entries.append({'path': rel, 'kind': 'file', 'unreadable': True})
+                    continue
+                entries.append({'path': rel, 'kind': 'file', 'bytes': size})
     return {'path': project.rel(base), 'entries': entries, 'truncated': truncated}
 
 
