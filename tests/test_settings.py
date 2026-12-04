@@ -46,6 +46,28 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(KeyError):
             Settings(self.path).set('nope', 1)
 
+    def test_workspace_pane_dimensions_are_persisted_and_clamped(self):
+        settings = Settings(self.path)
+        settings.set_workspace_layout(explorer_width=900, assistant_width=310, terminal_height=400)
+        again = Settings(self.path)
+        self.assertEqual(again.get('pane_explorer_width'), 520)
+        self.assertEqual(again.get('pane_assistant_width'), 310)
+        self.assertEqual(again.get('pane_terminal_height'), 400)
+
+    def test_workspace_visibility_and_provider_selection_survive_restart(self):
+        settings = Settings(self.path)
+        settings.set('show_explorer', False)
+        settings.set('show_chat', False)
+        settings.set('terminal_visible', True)
+        settings.set('provider', 'kodex')
+        settings.set('model', 'kodex-test-model')
+        again = Settings(self.path)
+        self.assertFalse(again.get('show_explorer'))
+        self.assertFalse(again.get('show_chat'))
+        self.assertTrue(again.get('terminal_visible'))
+        self.assertEqual(again.provider_values()['provider'], 'kodex')
+        self.assertEqual(again.provider_values()['model'], 'kodex-test-model')
+
 
 if __name__ == '__main__':
     unittest.main()

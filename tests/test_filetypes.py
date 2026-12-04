@@ -1,6 +1,6 @@
 import unittest
 
-from kodex_ide.filetypes import BY_EXTENSION, BY_NAME, PALETTE, badge_for, letters_color, mix
+from kodex_ide.filetypes import BY_EXTENSION, BY_NAME, ICON_BY_KEY, PALETTE, badge_for, icon_for, letters_color, mix
 from kodex_ide.themes import THEMES, contrast
 
 
@@ -13,6 +13,22 @@ class FileTypeTests(unittest.TestCase):
         self.assertEqual(badge_for('data.json').key, 'json')
         self.assertEqual(badge_for('README.md').key, 'md')
         self.assertEqual(badge_for('.env.example').text, 'ENV')
+
+    def test_entrypoints_manifests_and_framework_files_are_recognized(self):
+        self.assertEqual(badge_for('index.js').key, 'js')
+        self.assertEqual(badge_for('index.ts').key, 'ts')
+        self.assertEqual(badge_for('compose.yaml').key, 'docker')
+        self.assertEqual(badge_for('Dockerfile.dev').key, 'docker')
+        self.assertEqual(badge_for('vite.config.ts').key, 'ts')
+        self.assertEqual(badge_for('go.mod').key, 'go')
+        self.assertEqual(badge_for('Cargo.toml').key, 'rs')
+
+    def test_icons_are_available_for_each_recognized_class(self):
+        self.assertEqual(icon_for('photo.png'), 'image-x-generic-symbolic')
+        self.assertEqual(icon_for('main.py'), 'applications-development-symbolic')
+        self.assertEqual(icon_for('Dockerfile'), 'applications-system-symbolic')
+        self.assertEqual(icon_for('README.md'), 'text-x-generic-symbolic')
+        self.assertIn('lock', ICON_BY_KEY)
 
     def test_unknown_files_get_a_neutral_badge(self):
         for name in ('LICENSE.weird', 'noextension', '.hidden', 'a.unknownext'):

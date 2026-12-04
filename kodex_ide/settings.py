@@ -19,6 +19,11 @@ DEFAULTS: dict[str, Any] = {
     'font_size': 11,
     'last_project': '',
     'show_chat': True,
+    'show_explorer': True,
+    'terminal_visible': False,
+    'pane_explorer_width': 230,
+    'pane_assistant_width': 390,
+    'pane_terminal_height': 250,
     'provider': PROVIDER_DEFAULTS['provider'],
     'provider_url': PROVIDER_DEFAULTS['provider_url'],
     'model': PROVIDER_DEFAULTS['model'],
@@ -34,6 +39,11 @@ DEFAULTS: dict[str, Any] = {
     },
 }
 FONT_MIN, FONT_MAX = 8, 28
+PANE_LIMITS = {
+    'pane_explorer_width': (180, 520),
+    'pane_assistant_width': (300, 680),
+    'pane_terminal_height': (150, 700),
+}
 
 
 def default_path() -> Path:
@@ -70,6 +80,8 @@ class Settings:
         self.values['font_size'] = max(
             FONT_MIN, min(FONT_MAX, int(self.values['font_size']))
         )
+        for key, (low, high) in PANE_LIMITS.items():
+            self.values[key] = max(low, min(high, int(self.values[key])))
 
         profiles = deepcopy(DEFAULTS['provider_profiles'])
         stored_profiles = stored.get('provider_profiles')
@@ -119,6 +131,10 @@ class Settings:
         if key == 'font_size':
             value = max(FONT_MIN, min(FONT_MAX, int(value)))
 
+        if key in PANE_LIMITS:
+            low, high = PANE_LIMITS[key]
+            value = max(low, min(high, int(value)))
+
         if key == 'provider':
             if value not in SUPPORTED_PROVIDERS:
                 raise ValueError(f'Unsupported provider {value!r}')
@@ -146,6 +162,21 @@ class Settings:
         else:
             self.values[key] = value
 
+        self.save()
+
+    def set_workspace_layout(self, *, explorer_width: int | None = None,
+                             assistant_width: int | None = None,
+                             terminal_height: int | None = None) -> None:
+        """Persist useful pane dimensions together so splitter drags cause one settings write."""
+        values = {
+            'pane_explorer_width': explorer_width,
+            'pane_assistant_width': assistant_width,
+            'pane_terminal_height': terminal_height,
+        }
+        for key, value in values.items():
+            if value is not None:
+                low, high = PANE_LIMITS[key]
+                self.values[key] = max(low, min(high, int(value)))
         self.save()
 
     def provider_values(self) -> dict[str, Any]:

@@ -12,6 +12,10 @@ python3 -m kodex_ide.cli /path/to/project --analyze [--format text|json] [--out 
 python3 -m unittest discover -s tests -t .                                         # tests
 ```
 
+The built-in terminal uses GTK4 VTE and starts your interactive shell in the opened project folder. Commands typed
+there run as your user in a PTY; AI tool suggestions do not execute in the terminal. Install the GTK4 VTE introspection
+bindings (`gir1.2-vte-3.91`) alongside GTK4 and libadwaita.
+
 Syntax colours are built in (no extra packages). The theme follows your system dark/light setting
 (One Dark / One Light colours). Python, JavaScript/TypeScript, Java, C#, C, C++, Go, Rust, shell, JSON, YAML, SQL, HTML and CSS are coloured;
 other files show as plain text.

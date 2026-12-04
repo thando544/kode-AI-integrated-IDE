@@ -12,6 +12,8 @@ BIN="$HOME/.local/bin"
 [ -f "$HERE/assets/icons/hicolor/256x256/apps/$APP_ID.png" ] || { echo "Icons are missing. Run: python3 tools/make_icons.py ../kodex8.png" >&2; exit 1; }
 python3 -c "import gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1')" 2>/dev/null \
   || { echo "GTK4 and libadwaita for Python are required (python3-gi, gir1.2-gtk-4.0, gir1.2-adw-1)." >&2; exit 1; }
+python3 -c "import gi; gi.require_version('Vte','3.91')" 2>/dev/null \
+  || { echo "The GTK4 VTE terminal bindings are required (gir1.2-vte-3.91)." >&2; exit 1; }
 
 mkdir -p "$DATA/applications" "$DATA/icons" "$BIN"
 cp -r "$HERE/assets/icons/hicolor" "$DATA/icons/"

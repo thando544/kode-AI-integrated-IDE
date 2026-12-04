@@ -49,12 +49,15 @@ class ProjectActions:
             self.chat.notice(str(error))  # type: ignore[attr-defined]
             return
         self.project, self.docs = project, Documents(project)
+        self.configure_terminal_suggestions()  # type: ignore[attr-defined]
         self.settings.set('last_project', str(project.root))
         self.title_widget.set_subtitle(str(project.root))  # type: ignore[attr-defined]
         self.tree.load(project)  # type: ignore[attr-defined]
         self.editor.set_project(self.docs)  # type: ignore[attr-defined]
         self.controller.set_project(project)  # type: ignore[attr-defined]
         self.chat.info(f'Opened {project.root}')  # type: ignore[attr-defined]
+        if hasattr(self, '_refresh_palette'):
+            self._refresh_palette()  # type: ignore[attr-defined]
         self.status.say('Ready')  # type: ignore[attr-defined]
 
     def reload_tree(self) -> None:

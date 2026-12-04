@@ -214,7 +214,7 @@ def compact_messages(
 
 @dataclass
 class AgentEvent:
-    kind: str  
+    kind: str
     text: str = ''
     data: dict[str, Any] = field(default_factory=dict)
 

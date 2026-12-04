@@ -16,9 +16,20 @@ class HighlightTests(unittest.TestCase):
         self.assertEqual(language_for('src/app.py').name, 'Python')
         self.assertEqual(language_for('Makefile').name, 'Shell')
         self.assertEqual(language_for('Program.cs').name, 'C#')
-        self.assertEqual(language_for('typescript').name, 'JavaScript')
+        self.assertEqual(language_for('typescript').name, 'TypeScript')
         self.assertIsNone(language_for('notes.txt'))
         self.assertIsNone(language_for('LICENSE'))
+
+    def test_language_identity_for_special_and_structured_files(self):
+        expected = {
+            'index.ts': 'TypeScript', 'vite.config.ts': 'TypeScript',
+            'Dockerfile.dev': 'Dockerfile', '.env.local': 'Environment',
+            'compose.yaml': 'YAML', 'Cargo.toml': 'TOML',
+            'config.xml': 'XML', 'main.go': 'Go', 'lib.rs': 'Rust',
+        }
+        for path, language in expected.items():
+            with self.subTest(path=path):
+                self.assertEqual(language_for(path).name, language)
 
     def test_python_tokens(self):
         found = kinds('def add(a, b):\n    return a  # sum\n', 'x.py')

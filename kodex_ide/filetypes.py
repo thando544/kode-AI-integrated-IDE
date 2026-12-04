@@ -32,11 +32,29 @@ BY_EXTENSION = {
 }
 BY_NAME = {
     'dockerfile': Badge('DKR', 'docker'), 'docker-compose.yml': Badge('DKR', 'docker'), 'docker-compose.yaml': Badge('DKR', 'docker'),
-    'makefile': Badge('MK', 'make'), 'cmakelists.txt': Badge('MK', 'make'), 'package.json': Badge('NPM', 'npm'),
+    'docker-compose.override.yml': Badge('DKR', 'docker'), 'docker-compose.override.yaml': Badge('DKR', 'docker'),
+    'compose.yml': Badge('DKR', 'docker'), 'compose.yaml': Badge('DKR', 'docker'), '.dockerignore': Badge('DKR', 'docker'),
+    'makefile': Badge('MK', 'make'), 'justfile': Badge('MK', 'make'), 'cmakelists.txt': Badge('MK', 'make'),
+    'package.json': Badge('NPM', 'npm'),
     'package-lock.json': Badge('LCK', 'lock'), 'tsconfig.json': Badge('TS', 'ts'), 'pyproject.toml': Badge('PY', 'py'),
     'requirements.txt': Badge('PY', 'py'), '.gitignore': Badge('GIT', 'git'), '.gitattributes': Badge('GIT', 'git'),
+    '.gitmodules': Badge('GIT', 'git'), 'bun.lockb': Badge('LCK', 'lock'), 'pnpm-lock.yaml': Badge('LCK', 'lock'),
+    'yarn.lock': Badge('LCK', 'lock'), 'poetry.lock': Badge('LCK', 'lock'), 'cargo.lock': Badge('LCK', 'lock'),
     'license': Badge('LIC', 'txt'), 'readme': Badge('MD', 'md'), 'readme.md': Badge('MD', 'md'), 'pom.xml': Badge('JV', 'java'),
-    'build.gradle': Badge('JV', 'java'), 'cargo.toml': Badge('RS', 'rs'), 'go.mod': Badge('GO', 'go'),
+    'build.gradle': Badge('JV', 'java'), 'build.gradle.kts': Badge('KT', 'kt'), 'settings.gradle': Badge('JV', 'java'),
+    'settings.gradle.kts': Badge('KT', 'kt'), 'cargo.toml': Badge('RS', 'rs'), 'go.mod': Badge('GO', 'go'),
+}
+
+ICON_BY_KEY = {
+    'img': 'image-x-generic-symbolic',
+    'other': 'text-x-generic-symbolic',
+    'txt': 'text-x-generic-symbolic',
+    'md': 'text-x-generic-symbolic',
+    'docker': 'applications-system-symbolic',
+    'npm': 'applications-development-symbolic',
+    'git': 'applications-development-symbolic',
+    'make': 'applications-development-symbolic',
+    'lock': 'changes-prevent-symbolic',
 }
 
 
@@ -44,12 +62,22 @@ def badge_for(name: str) -> Badge:
     lower = name.lower()
     if lower in BY_NAME:
         return BY_NAME[lower]
+    if lower.startswith('dockerfile') or lower.startswith('docker-compose.'):
+        return Badge('DKR', 'docker')
+    if lower.startswith('requirements') and lower.endswith('.txt'):
+        return Badge('PY', 'py')
     if lower.startswith('.env'):
         return Badge('ENV', 'txt')
     dot = lower.rfind('.')
     if dot > 0 and lower[dot:] in BY_EXTENSION:
         return BY_EXTENSION[lower[dot:]]
     return Badge('', 'other')
+
+
+def icon_for(name: str) -> str:
+    """Return an installed Adwaita symbolic icon for a recognized file class."""
+    badge = badge_for(name)
+    return ICON_BY_KEY.get(badge.key, 'applications-development-symbolic')
 
 
 def _channels(color: str) -> tuple[int, int, int]:

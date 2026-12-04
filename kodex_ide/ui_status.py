@@ -1,6 +1,8 @@
 """The thin bar at the bottom: a message on the left, then cursor position, language and zoom on the right."""
 from __future__ import annotations
 
+from typing import Callable
+
 import gi
 
 gi.require_version('Gtk', '4.0')
@@ -16,11 +18,21 @@ class StatusBar(Gtk.Box):
         self.position = Gtk.Label(label='')
         self.language = Gtk.Label(label='')
         self.zoom = Gtk.Label(label='')
+        self._listeners: list[Callable[[str], None]] = []
+        self.history: list[str] = []
         for widget in (self.message, self.position, self.language, self.zoom):
             self.append(widget)
 
     def say(self, text: str) -> None:
         self.message.set_label(text)
+        self.history.append(text)
+        del self.history[:-500]
+        for listener in tuple(self._listeners):
+            listener(text)
+
+    def listen(self, callback: Callable[[str], None]) -> None:
+        if callback not in self._listeners:
+            self._listeners.append(callback)
 
     def show_cursor(self, line: int, column: int) -> None:
         self.position.set_label(f'Ln {line}, Col {column}')

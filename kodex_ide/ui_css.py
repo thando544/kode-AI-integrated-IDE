@@ -30,6 +30,26 @@ BASE = Template("""
 .kodex-readonly { padding: 2px 10px; border-radius: 99px; background-color: $border; font-size: 9pt; }
 .kodex-empty-code { background-color: $bg; }
 .kodex-side { background-color: $side; }
+.kodex-workspace-toolbar { background-color: $panel; border-bottom: 1px solid $border; }
+.kodex-shell-brand { min-width: 190px; }
+.kodex-brand-mark { min-width: 25px; min-height: 25px; border-radius: 7px; background: $accent; color: $accent_fg; font-weight: 900; }
+.kodex-shell-brand windowtitle { font-weight: 750; }
+.kodex-activity-rail { background: $panel; border-right: 1px solid $border; padding: 8px 5px; min-width: 42px; }
+.kodex-activity-rail button { min-width: 34px; min-height: 34px; padding: 5px; border-radius: 7px; }
+.kodex-activity-rail button:checked { background: alpha($accent, 0.20); color: $accent; }
+.kodex-command-search { min-width: 240px; }
+.kodex-palette-list { padding: 5px; }
+.kodex-palette-list row { border-radius: 6px; }
+.kodex-palette-list row:selected { background: $selrow; }
+.kodex-palette-title { font-weight: 650; }
+.kodex-palette-detail { font-size: 8.5pt; opacity: 0.62; }
+.kodex-provider-state { font-size: 8pt; opacity: 0.65; padding: 0 5px; }
+.kodex-terminal-panel { background-color: $side; border-top: 1px solid $border; }
+.kodex-terminal-title { font-weight: 700; padding: 0 8px; }
+.kodex-terminal-panel stackswitcher button { background: transparent; border-radius: 0; box-shadow: none; padding: 4px 9px; }
+.kodex-terminal-panel stackswitcher button:checked { color: $accent; border-bottom: 2px solid $accent; }
+.kodex-output text { background-color: $bg; color: $fg; font-family: $font; font-size: 9pt; }
+.kodex-chat-header { background-color: $side; }
 .kodex-tree-header { padding: 12px 14px 6px 14px; font-size: 8.5pt; font-weight: 800; letter-spacing: 1px; opacity: 0.65; }
 .kodex-explorer { background: transparent; }
 .kodex-explorer row { border-radius: 7px; margin: 1px 8px; padding: 3px 4px; }
@@ -41,6 +61,7 @@ BASE = Template("""
 .kodex-status label { opacity: 0.85; }
 .kodex-chat { background-color: $side; border-left: 1px solid $border; }
 .kodex-chat-header { padding: 9px 12px 9px 14px; border-bottom: 1px solid $border; }
+.kodex-chat-header dropdown { min-height: 30px; }
 .kodex-brand { font-weight: 800; letter-spacing: 1px; }
 .kodex-model { font-size: 8.5pt; opacity: 0.6; }
 .kodex-user { background-color: $accent; color: $accent_fg; border-radius: 16px 16px 4px 16px; padding: 8px 13px; }

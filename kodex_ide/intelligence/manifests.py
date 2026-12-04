@@ -203,6 +203,9 @@ def _parse_pyproject(path: str, text: str) -> ManifestInfo:
     scripts = {}
     if isinstance(project.get('scripts'), dict):
         scripts = {str(k): str(v) for k, v in project['scripts'].items()}
+    poetry_scripts = poetry.get('scripts') or {}
+    if not scripts and isinstance(poetry_scripts, dict):
+        scripts = {str(k): str(v) for k, v in poetry_scripts.items()}
     managers = ['pip']
     if poetry:
         managers = ['poetry']

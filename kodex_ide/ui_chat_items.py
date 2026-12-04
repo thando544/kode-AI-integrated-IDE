@@ -6,7 +6,7 @@ from typing import Callable
 import gi
 
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gtk  # noqa: E402
+from gi.repository import GLib, Gtk  # noqa: E402
 
 from .steps import ICONS, describe_call, describe_result  # noqa: E402
 from .ui_rich import diff_view, render_markdown  # noqa: E402
@@ -18,6 +18,7 @@ class ChatItems:
     _pending_step: Gtk.Box | None = None
 
     def user(self, text: str) -> None:
+        self._record_user(text)  # type: ignore[attr-defined]
         self._assistant_message = None
         self._assistant_text = ''
         bubble = Gtk.Label(label=text, wrap=True, xalign=0, selectable=True, max_width_chars=44, css_classes=['kodex-user'], wrap_mode=2)
@@ -40,10 +41,15 @@ class ChatItems:
             return
 
         column = self._assistant_message
+        adjustment = self.scroller.get_vadjustment()
+        was_at_bottom = adjustment.get_upper() - adjustment.get_value() - adjustment.get_page_size() < 48
         body = column.get_first_child().get_next_sibling()
         if body is not None:
             column.remove(body)
         column.append(render_markdown(self._assistant_text))
+        if was_at_bottom:
+            for delay in (80, 300):
+                GLib.timeout_add(delay, self._to_bottom)
 
     def step(self, name: str, args: dict) -> None:
         """A one-line activity row. The outcome is added to the same row when the tool finishes."""

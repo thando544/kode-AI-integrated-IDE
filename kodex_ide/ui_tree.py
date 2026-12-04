@@ -4,20 +4,28 @@ import threading
 import gi
 
 gi.require_version('Gtk', '4.0')
-from gi.repository import Gio, GLib, Gtk  # noqa: E402
+gi.require_version('Gdk', '4.0')
+gi.require_version('Adw', '1')
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from . import ui_tree_rows as rows  # noqa: E402
 from .safety import Project  # noqa: E402
 from .tree_data import list_children  # noqa: E402
 from .ignore import IgnoreMatcher  # noqa: E402
+from .explorer_ops import create_file, create_folder, delete_item, rename_item  # noqa: E402
+from .ui_dialogs import ask  # noqa: E402
 
 Node = rows.Node
 
 
 class FileTree(Gtk.Box):
-    def __init__(self, on_open: Callable[[str], None]):
+    def __init__(self, on_open: Callable[[str], None], on_status: Callable[[str], None] | None = None,
+                 mutation_guard: Callable[[str, str], bool] | None = None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, css_classes=['kodex-side'])
         self.on_open = on_open
+        self.on_status = on_status or (lambda _text: None)
+        self.mutation_guard = mutation_guard or (lambda _rel, _operation: True)
+        self._context_popover: Gtk.Popover | None = None
         self.project: Project | None = None
         self.ignore_matcher: IgnoreMatcher | None = None
         self._monitors: dict[str, Gio.FileMonitor] = {}
@@ -31,25 +39,204 @@ class FileTree(Gtk.Box):
         self.selection = Gtk.SingleSelection(model=self.model, autoselect=False, can_unselect=True)
         self.selection.set_selected(Gtk.INVALID_LIST_POSITION)
         factory = Gtk.SignalListItemFactory()
-        factory.connect('setup', lambda _f, item: rows.setup(item))
+        factory.connect('setup', lambda _f, item: rows.setup(item, self._row_context))
         factory.connect('bind', lambda _f, item: rows.bind(item, self.dirty))
         factory.connect('unbind', lambda _f, item: rows.unbind(item))
         self.view = Gtk.ListView(model=self.selection, factory=factory, single_click_activate=True, css_classes=['kodex-explorer'])
         self.view.connect('activate', self._activated)
+        keys = Gtk.EventControllerKey()
+        keys.connect('key-pressed', self._key_pressed)
+        self.view.add_controller(keys)
 
         self.title = Gtk.Label(label='EXPLORER', xalign=0, hexpand=True, ellipsize=3, css_classes=['kodex-tree-header'])
         refresh = Gtk.Button(icon_name='view-refresh-symbolic', css_classes=['flat'], tooltip_text='Refresh')
         collapse = Gtk.Button(icon_name='go-up-symbolic', css_classes=['flat'], tooltip_text='Collapse all folders')
+        new_file = Gtk.Button(icon_name='document-new-symbolic', css_classes=['flat'], tooltip_text='New file')
+        new_folder = Gtk.Button(icon_name='folder-new-symbolic', css_classes=['flat'], tooltip_text='New folder')
         refresh.connect('clicked', lambda *_: self.reload())
         collapse.connect('clicked', lambda *_: self.collapse_all())
+        new_file.connect('clicked', lambda *_: self._create_prompt(False))
+        new_folder.connect('clicked', lambda *_: self._create_prompt(True))
         header = Gtk.Box(margin_end=6)
-        for widget in (self.title, refresh, collapse):
+        for widget in (self.title, new_file, new_folder, refresh, collapse):
             header.append(widget)
         scroller = Gtk.ScrolledWindow(vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroller.set_child(self.view)
         self.append(header)
         self.append(scroller)
-        self.set_size_request(240, -1)
+        self.set_size_request(190, -1)
+
+    def _selected_node(self):
+        position = self.selection.get_selected()
+        if position == Gtk.INVALID_LIST_POSITION:
+            return None
+        row = self.model.get_item(position)
+        return row.get_item() if row is not None else None
+
+    def _target_directory(self) -> str:
+        node = self._selected_node()
+        if node is None:
+            return ''
+        if node.is_dir:
+            return node.rel
+        return node.rel.rsplit('/', 1)[0] if '/' in node.rel else ''
+
+    def _row_context(self, item: Gtk.ListItem, x: float, y: float) -> None:
+        row = item.get_item()
+        if row is None:
+            return
+        position = item.get_position()
+        if position != Gtk.INVALID_LIST_POSITION:
+            self.selection.set_selected(position)
+        self._show_context_menu(item.get_child(), x, y)
+
+    def _show_context_menu(self, anchor: Gtk.Widget, x: float = 0, y: float = 0) -> None:
+        if self._context_popover:
+            self._context_popover.unparent()
+        node = self._selected_node()
+        popover = Gtk.Popover()
+        self._context_popover = popover
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, margin_top=5, margin_bottom=5,
+                      margin_start=5, margin_end=5)
+        actions = [
+            ('New File', lambda: self._create_prompt(False)),
+            ('New Folder', lambda: self._create_prompt(True)),
+        ]
+        if node is not None:
+            if not node.is_dir:
+                actions.insert(0, ('Open', lambda: self.on_open(node.rel)))
+            actions.extend([
+                ('Rename…', lambda: self._rename_prompt(node.rel)),
+                ('Delete…', lambda: self._confirm_delete(node.rel)),
+            ])
+        actions.append(('Refresh', self.reload))
+        for label, callback in actions:
+            button = Gtk.Button(label=label, halign=Gtk.Align.FILL, css_classes=['flat'])
+            button.connect('clicked', lambda _button, action=callback: (popover.popdown(), action()))
+            box.append(button)
+        popover.set_child(box)
+        popover.set_parent(anchor)
+        popover.set_pointing_to(Gdk.Rectangle(x=int(x), y=int(y), width=1, height=1))
+        popover.popup()
+
+    def _key_pressed(self, _controller, keyval: int, _keycode: int, state: int) -> bool:
+        if keyval == Gdk.KEY_F2:
+            node = self._selected_node()
+            if node:
+                self._rename_prompt(node.rel)
+                return True
+        if keyval in (Gdk.KEY_Delete, Gdk.KEY_KP_Delete):
+            node = self._selected_node()
+            if node:
+                self._confirm_delete(node.rel)
+                return True
+        if keyval == Gdk.KEY_n and state & Gdk.ModifierType.CONTROL_MASK and state & Gdk.ModifierType.SHIFT_MASK:
+            self._create_prompt(False)
+            return True
+        if keyval == Gdk.KEY_F10 and state & Gdk.ModifierType.SHIFT_MASK:
+            self._show_context_menu(self.view)
+            return True
+        return False
+
+    def _prompt_name(self, title: str, initial: str, on_submit: Callable[[str], None]) -> None:
+        parent = self.get_root()
+        window = Gtk.Window(title=title, modal=True, transient_for=parent if isinstance(parent, Gtk.Window) else None,
+                            default_width=380, resizable=False)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10, margin_top=16, margin_bottom=16,
+                      margin_start=16, margin_end=16)
+        entry = Gtk.Entry(text=initial, activates_default=True)
+        buttons = Gtk.Box(spacing=8, halign=Gtk.Align.END)
+        cancel = Gtk.Button(label='Cancel')
+        submit = Gtk.Button(label='Create' if title.startswith('New') else 'Rename', css_classes=['suggested-action'])
+        buttons.append(cancel)
+        buttons.append(submit)
+        box.append(Gtk.Label(label=title, xalign=0, css_classes=['heading']))
+        box.append(entry)
+        box.append(buttons)
+        window.set_child(box)
+        cancel.connect('clicked', lambda *_: window.close())
+
+        def done(*_args) -> None:
+            value = entry.get_text().strip()
+            if value:
+                window.close()
+                on_submit(value)
+
+        submit.connect('clicked', done)
+        entry.connect('activate', done)
+        window.present()
+        entry.grab_focus()
+        entry.select_region(0, -1)
+
+    def _create_prompt(self, folder: bool) -> None:
+        kind = 'folder' if folder else 'file'
+        self._prompt_name(f'New {kind}', '', lambda name: self._create_item(name, folder))
+
+    def new_file(self) -> None:
+        self._create_prompt(False)
+
+    def new_folder(self) -> None:
+        self._create_prompt(True)
+
+    def _create_item(self, name: str, folder: bool) -> None:
+        if self.project is None:
+            return
+        project = self.project
+        rel = '/'.join(part for part in (self._target_directory(), name) if part)
+        if not self.mutation_guard(rel, 'create'):
+            return
+        self._run_operation(project, lambda: (create_folder if folder else create_file)(project, rel))
+
+    def _rename_prompt(self, rel: str) -> None:
+        self._prompt_name('Rename item', rel.rsplit('/', 1)[-1],
+                          lambda name: self._rename_item(rel, name))
+
+    def _rename_item(self, rel: str, new_name: str) -> None:
+        if self.project is None:
+            return
+        project = self.project
+        if not self.mutation_guard(rel, 'rename'):
+            return
+        self._run_operation(project, lambda: rename_item(project, rel, new_name))
+
+    def _confirm_delete(self, rel: str) -> None:
+        if self.project is None:
+            return
+        path = self.project.root / rel
+        noun = 'folder and everything in it' if path.is_dir() else 'file'
+        ask(self.get_root() if isinstance(self.get_root(), Gtk.Widget) else None,
+            f'Delete {path.name}?', f'This permanently deletes the {noun}: {rel}',
+            [('cancel', 'Cancel', None), ('delete', 'Delete', 'destructive')], 'cancel', 'cancel',
+            lambda choice: self._delete_item(rel) if choice == 'delete' else None)
+
+    def _delete_item(self, rel: str) -> None:
+        if self.project is None:
+            return
+        project = self.project
+        if not self.mutation_guard(rel, 'delete'):
+            return
+        self._run_operation(project, lambda: (delete_item(project, rel), None)[1])
+
+    def _run_operation(self, project: Project, operation: Callable[[], str | None]) -> None:
+        def work() -> None:
+            try:
+                result, error = operation(), None
+            except Exception as exception:
+                result, error = None, str(exception)
+
+            def publish() -> bool:
+                if self.project is not project:
+                    return False
+                if error:
+                    self.on_status(error)
+                else:
+                    self.on_status('Explorer updated')
+                    self.reload()
+                return False
+
+            GLib.idle_add(publish)
+
+        threading.Thread(target=work, daemon=True).start()
 
     def _children(self, node: Node) -> Gio.ListModel | None:
         if not node.is_dir or self.project is None or self._closed:
@@ -240,6 +427,7 @@ class FileTree(Gtk.Box):
         row = self.model.get_item(position)
         if row is None:
             return
+        self.selection.set_selected(position)
         node: Node = row.get_item()
         if node.is_dir:
             row.set_expanded(not row.get_expanded())

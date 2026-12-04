@@ -34,6 +34,8 @@ class CodeView(EditKeys, Marks, Gtk.Box):
         self.buffer, self.gutter_buffer, self.view, self.gutter, self.scroller = parts.buffer, parts.gutter_buffer, parts.view, parts.gutter, parts.scroller
         self.append(parts.bar)
         self.append(parts.body)
+        self.chip.set_label(self.language_name or 'Plain text')
+        self.chip.set_visible(True)
         table = self.buffer.get_tag_table()
         for name in ('cline', *KINDS, 'agent-read'):  # later tags win, so the assistant marker sits above everything
             table.add(Gtk.TextTag(name=name))

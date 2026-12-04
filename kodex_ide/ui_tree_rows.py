@@ -8,7 +8,7 @@ import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import GObject, Gtk  # noqa: E402
 
-from .filetypes import badge_for  # noqa: E402
+from .filetypes import badge_for, icon_for  # noqa: E402
 
 
 class Node(GObject.Object):
@@ -23,25 +23,34 @@ class RowParts:
     slot: Gtk.Stack
     icon: Gtk.Image
     badge: Gtk.Label
+    file_icon: Gtk.Image
     name: Gtk.Label
     dot: Gtk.Label
     handler: int = 0
 
 
-def setup(item: Gtk.ListItem) -> None:
+def setup(item: Gtk.ListItem, on_context=None) -> None:
     icon = Gtk.Image(pixel_size=16, css_classes=['kodex-folder'])
     badge = Gtk.Label(width_chars=3, xalign=0.5, css_classes=['kodex-badge'])
+    file_icon = Gtk.Image(pixel_size=13)
+    file_box = Gtk.Box(spacing=3, halign=Gtk.Align.CENTER)
+    file_box.append(file_icon)
+    file_box.append(badge)
     slot = Gtk.Stack()
     slot.add_named(icon, 'folder')
-    slot.add_named(badge, 'file')
+    slot.add_named(file_box, 'file')
     name = Gtk.Label(xalign=0, hexpand=True, ellipsize=3)
     dot = Gtk.Label(label='●', css_classes=['kodex-step-bad'], visible=False, tooltip_text='Unsaved changes')
     content = Gtk.Box(spacing=8)
     for widget in (slot, name, dot):
         content.append(widget)
     expander = Gtk.TreeExpander(child=content, indent_for_icon=True)
+    if on_context is not None:
+        gesture = Gtk.GestureClick(button=3)
+        gesture.connect('pressed', lambda _gesture, _count, x, y: on_context(item, x, y))
+        expander.add_controller(gesture)
     item.set_child(expander)
-    item.parts = RowParts(expander, slot, icon, badge, name, dot)  # type: ignore[attr-defined]
+    item.parts = RowParts(expander, slot, icon, badge, file_icon, name, dot)  # type: ignore[attr-defined]
 
 
 def _folder_icon(row: Gtk.TreeListRow) -> str:
@@ -63,6 +72,7 @@ def bind(item: Gtk.ListItem, dirty: set[str]) -> None:
         return
     kind = badge_for(node.name)
     parts.slot.set_visible_child_name('file')
+    parts.file_icon.set_from_icon_name(icon_for(node.name))
     for css in list(parts.badge.get_css_classes()):
         if css.startswith('kodex-badge-'):
             parts.badge.remove_css_class(css)

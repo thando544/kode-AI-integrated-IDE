@@ -15,6 +15,8 @@ SHORTCUTS = {
     '<Control>slash': 'Comment / uncomment lines', '<Control>k': 'Focus KODEX', '<Control>b': 'Show or hide the explorer',
     '<Control>f': 'Find in file', '<Control>h': 'Find and replace', 'F3': 'Next match', '<Shift>F3': 'Previous match',
     '<Control>g': 'Go to line', '<Control>p': 'Quick open file',
+    '<Control><Shift>p': 'Open command palette', '<Control><Shift>t': 'Show or hide terminal',
+    '<Control><Shift>b': 'Show or hide assistant',
 }
 
 

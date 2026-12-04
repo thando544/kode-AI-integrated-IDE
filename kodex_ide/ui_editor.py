@@ -16,7 +16,8 @@ from .ui_editor_save import SaveFlow  # noqa: E402
 
 class Editor(SaveFlow, Gtk.Box):
     def __init__(self, on_status: Callable[[str], None], on_dirty: Callable[[set[str]], None],
-                 on_cursor: Callable[[str, int, int], None], on_active: Callable[[str | None], None]):
+                 on_cursor: Callable[[str, int, int], None], on_active: Callable[[str | None], None],
+                 on_open_folder: Callable[[], None] | None = None):
         Gtk.Box.__init__(self, orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
         self.on_status, self.on_dirty, self.on_cursor, self.on_active = on_status, on_dirty, on_cursor, on_active
         self.docs: Documents | None = None
@@ -28,6 +29,11 @@ class Editor(SaveFlow, Gtk.Box):
         self.bar = Adw.TabBar(view=self.tabs, autohide=False, expand_tabs=False, visible=False)
         empty = Adw.StatusPage(title='Open a file', description='Click any file in the explorer, or ask KODEX about the project.',
                                icon_name='text-x-generic-symbolic', css_classes=['kodex-empty-code'], vexpand=True)
+        if on_open_folder is not None:
+            open_folder = Gtk.Button(label='Open Folder…', halign=Gtk.Align.CENTER,
+                                     css_classes=['suggested-action'])
+            open_folder.connect('clicked', lambda *_: on_open_folder())
+            empty.set_child(open_folder)
         self.stack = Gtk.Stack(vexpand=True)
         self.stack.add_named(empty, 'empty')
         self.stack.add_named(self.tabs, 'tabs')
