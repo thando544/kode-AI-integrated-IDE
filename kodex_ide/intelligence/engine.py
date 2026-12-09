@@ -94,10 +94,19 @@ class RepositoryIntelligence:
                 for item in entrypoints[:12]
                 if item.get('evidence_scope', 'production') == 'production'
             ],
+            'important_modules': [
+                {
+                    key: item.get(key)
+                    for key in ('path', 'kind', 'language', 'status', 'evidence_scope')
+                    if key in item
+                }
+                for item in (report.get('module_map') or [])[:40]
+            ],
             'manifest_paths': stack.get('manifest_paths') or [],
             'testing': {
                 'test_file_count': (report.get('testing_infrastructure') or {}).get('test_file_count', 0),
                 'test_directories': (report.get('testing_infrastructure') or {}).get('test_directories') or [],
+                'test_files_sample': (report.get('testing_infrastructure') or {}).get('test_files_sample', [])[:40],
             },
             'truncated': overview.get('truncated', False),
             'next_step': (

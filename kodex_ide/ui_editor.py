@@ -1,15 +1,19 @@
 """The tabbed editor: open files, edit them, and keep the rest of the window told about unsaved changes."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 import gi
 
 gi.require_version('Gtk', '4.0')
 gi.require_version('Adw', '1')
-from gi.repository import Adw, Gtk  # noqa: E402
+gi.require_version('Gdk', '4.0')
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .documents import DocumentError, Documents  # noqa: E402
+from .filetypes import IMAGE_EXTENSIONS  # noqa: E402
+from .safety import PathError  # noqa: E402
 from .ui_codeview import CodeView  # noqa: E402
 from .ui_editor_save import SaveFlow  # noqa: E402
 
@@ -22,11 +26,13 @@ class Editor(SaveFlow, Gtk.Box):
         self.on_status, self.on_dirty, self.on_cursor, self.on_active = on_status, on_dirty, on_cursor, on_active
         self.docs: Documents | None = None
         self.views: dict[str, CodeView] = {}
+        self.image_previews: dict[str, tuple[Gtk.Picture, Gtk.Label]] = {}
         self.pages: dict[str, Adw.TabPage] = {}
         self.tabs = Adw.TabView()
         self.tabs.connect('close-page', self.on_close_page)
         self.tabs.connect('notify::selected-page', self._selected)
-        self.bar = Adw.TabBar(view=self.tabs, autohide=False, expand_tabs=False, visible=False)
+        self.bar = Adw.TabBar(view=self.tabs, autohide=False, expand_tabs=False, visible=False,
+                              css_classes=['kodex-editor-tabs'])
         empty = Adw.StatusPage(title='Open a file', description='Click any file in the explorer, or ask KODEX about the project.',
                                icon_name='text-x-generic-symbolic', css_classes=['kodex-empty-code'], vexpand=True)
         if on_open_folder is not None:
@@ -55,10 +61,13 @@ class Editor(SaveFlow, Gtk.Box):
     def view_for(self, rel: str) -> CodeView | None:
         return self.views.get(rel)
 
-    def open_file(self, rel: str, first: int = 0, last: int = 0, focus: bool = False) -> CodeView | None:
+    def open_file(self, rel: str, first: int = 0, last: int = 0,
+                  focus: bool = False) -> CodeView | Gtk.Picture | None:
         if self.docs is None:
             return None
         rel = Documents.normalize(rel)
+        if self._is_image(rel):
+            return self._open_image(rel)
         try:
             document = self.docs.load(rel)
         except DocumentError as error:
@@ -78,7 +87,60 @@ class Editor(SaveFlow, Gtk.Box):
         if focus:
             view.focus_text()
         self.refresh()
+        self.on_active(self.current())
         return view
+
+    @staticmethod
+    def _is_image(rel: str) -> bool:
+        return Path(rel).suffix.casefold() in IMAGE_EXTENSIONS
+
+    def _open_image(self, rel: str) -> Gtk.Picture | None:
+        assert self.docs is not None
+        try:
+            path = self.docs.project.resolve(rel)
+            if not path.is_file():
+                self.on_status('That is not a file.')
+                return None
+            texture = Gdk.Texture.new_from_file(Gio.File.new_for_path(str(path)))
+        except (PathError, GLib.Error, OSError) as error:
+            self.on_status(f'Could not preview image {rel}: {error}')
+            return None
+
+        dimensions = f'{texture.get_width()} × {texture.get_height()} px'
+        if rel in self.image_previews:
+            picture, metadata = self.image_previews[rel]
+            picture.set_paintable(texture)
+            metadata.set_label(dimensions)
+        else:
+            picture = Gtk.Picture.new_for_paintable(texture)
+            picture.set_can_shrink(True)
+            picture.set_content_fit(Gtk.ContentFit.CONTAIN)
+            picture.set_hexpand(True)
+            picture.set_vexpand(True)
+            canvas = Gtk.Box(hexpand=True, vexpand=True, css_classes=['kodex-image-canvas'])
+            canvas.append(picture)
+
+            title = Gtk.Label(label=rel, xalign=0, hexpand=True, ellipsize=3,
+                              css_classes=['kodex-image-title'])
+            metadata = Gtk.Label(label=dimensions, xalign=1, css_classes=['kodex-image-meta'])
+            toolbar = Gtk.Box(spacing=12, margin_start=12, margin_end=12,
+                              margin_top=7, margin_bottom=7, css_classes=['kodex-image-toolbar'])
+            toolbar.append(title)
+            toolbar.append(metadata)
+            page_content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
+            page_content.append(toolbar)
+            page_content.append(canvas)
+
+            page = self.tabs.append(page_content)
+            page.set_title(rel.rsplit('/', 1)[-1])
+            page.set_tooltip(rel)
+            self.image_previews[rel] = picture, metadata
+            self.pages[rel] = page
+
+        self.tabs.set_selected_page(self.pages[rel])
+        self.refresh()
+        self.on_active(self.current())
+        return picture
 
     def _edited(self, rel: str, text: str) -> None:
         if self.docs is not None and rel in self.docs.open:
@@ -103,6 +165,7 @@ class Editor(SaveFlow, Gtk.Box):
     def forget(self, rel: str) -> None:
         """Drop everything about a tab that is closing. The tab itself is closed by the caller."""
         view = self.views.pop(rel, None)
+        self.image_previews.pop(rel, None)
         self.pages.pop(rel, None)
         if view:
             view.dispose()
@@ -122,8 +185,8 @@ class Editor(SaveFlow, Gtk.Box):
         dirty = set(self.docs.dirty_files()) if self.docs else set()
         for rel, page in self.pages.items():
             page.set_title(('● ' if rel in dirty else '') + rel.rsplit('/', 1)[-1])
-        self.stack.set_visible_child_name('tabs' if self.views else 'empty')
-        self.bar.set_visible(bool(self.views))
+        self.stack.set_visible_child_name('tabs' if self.pages else 'empty')
+        self.bar.set_visible(bool(self.pages))
         self.on_dirty(dirty)
 
     def check_disk(self) -> None:

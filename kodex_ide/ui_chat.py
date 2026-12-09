@@ -54,28 +54,74 @@ class ChatPanel(ChatItems, Gtk.Box):
         new_chat.connect('clicked', lambda *_: self.new_conversation())
         title_row.append(new_chat)
         self.provider_dropdown = Gtk.DropDown.new_from_strings(['Ollama', 'KODEX'])
-        self.provider_dropdown.set_size_request(104, -1)
+        self.provider_dropdown.set_hexpand(True)
         self.provider_dropdown.set_tooltip_text('AI provider (KODEX uses the llama.cpp server)')
         self.provider_dropdown.connect('notify::selected', lambda *_: self.on_provider())
         self.model_dropdown = Gtk.DropDown.new_from_strings(['Loading…'])
+        self.model_dropdown.set_factory(self._model_display_factory())
         self.model_dropdown.set_hexpand(True)
+        self.model_dropdown.set_size_request(0, -1)
         self.model_dropdown.set_tooltip_text('Select a model from the current provider')
         self.model_dropdown.connect('notify::selected', lambda *_: self.on_model())
-        controls = Gtk.Box(spacing=6)
-        controls.append(self.provider_dropdown)
-        controls.append(self.model_dropdown)
+
+        model_settings = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
+                                 margin_top=12, margin_bottom=12, margin_start=12, margin_end=12)
+        model_settings.set_size_request(260, -1)
+        for label, widget in (
+            ('PROVIDER', self.provider_dropdown),
+            ('MODEL', self.model_dropdown),
+        ):
+            model_settings.append(Gtk.Label(label=label, xalign=0,
+                                            css_classes=['kodex-model-section']))
+            model_settings.append(widget)
+        self.model_popover = Gtk.Popover(child=model_settings)
+        self.model_picker_title = Gtk.Label(label='Choose a model', xalign=0, ellipsize=3,
+                                            width_chars=10, max_width_chars=24,
+                                            css_classes=['kodex-model-picker-title'])
         status_row = Gtk.Box(spacing=5)
         self.provider_spinner = Gtk.Spinner(visible=False, valign=Gtk.Align.CENTER)
-        self.provider_state = Gtk.Label(label='Ready', xalign=0, hexpand=True,
+        self.provider_state = Gtk.Label(label='Loading provider…', xalign=0, hexpand=True,
+                                        ellipsize=3, max_width_chars=28,
                                         css_classes=['kodex-provider-state'])
         status_row.append(self.provider_spinner)
         status_row.append(self.provider_state)
+        picker_labels = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        picker_labels.append(self.model_picker_title)
+        picker_labels.append(status_row)
+        picker_content = Gtk.Box(spacing=10, margin_start=10, margin_end=10,
+                                 margin_top=6, margin_bottom=6)
+        picker_content.append(picker_labels)
+        picker_content.append(Gtk.Image(icon_name='pan-down-symbolic', valign=Gtk.Align.CENTER))
+        self.model_picker = Gtk.MenuButton(
+            child=picker_content, hexpand=True, halign=Gtk.Align.FILL,
+            css_classes=['kodex-model-picker'], tooltip_text='Choose provider and model',
+        )
+        self.model_picker.set_popover(self.model_popover)
+
         header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7,
                          css_classes=['kodex-chat-header'])
         header.append(title_row)
-        header.append(controls)
-        header.append(status_row)
+        header.append(self.model_picker)
         self.append(header)
+
+    def open_model_picker(self) -> None:
+        self.model_picker.set_active(True)
+
+    @staticmethod
+    def _model_display_factory() -> Gtk.SignalListItemFactory:
+        factory = Gtk.SignalListItemFactory()
+        factory.connect(
+            'setup',
+            lambda _factory, item: item.set_child(
+                Gtk.Label(xalign=0, ellipsize=3, width_chars=8, max_width_chars=16,
+                          margin_start=8, margin_end=8)
+            ),
+        )
+        factory.connect(
+            'bind',
+            lambda _factory, item: item.get_child().set_text(item.get_item().get_string()),
+        )
+        return factory
 
     def _welcome(self) -> Gtk.Widget:
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8, valign=Gtk.Align.CENTER, halign=Gtk.Align.CENTER,
@@ -90,7 +136,10 @@ class ChatPanel(ChatItems, Gtk.Box):
         return page
 
     def set_model(self, model: str, provider: str = 'KODEX') -> None:
+        self.model_picker_title.set_label(model)
+        self.model_picker_title.set_tooltip_text(model)
         self.provider_dropdown.set_tooltip_text(f'Provider: {provider}')
+        self.model_dropdown.set_tooltip_text(model)
 
     def set_provider_options(self, names: list[str], selected: int) -> None:
         self.provider_dropdown.set_model(Gtk.StringList.new(names))

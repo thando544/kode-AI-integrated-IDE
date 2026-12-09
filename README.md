@@ -19,6 +19,7 @@ bindings (`gir1.2-vte-3.91`) alongside GTK4 and libadwaita.
 Syntax colours are built in (no extra packages). The theme follows your system dark/light setting
 (One Dark / One Light colours). Python, JavaScript/TypeScript, Java, C#, C, C++, Go, Rust, shell, JSON, YAML, SQL, HTML and CSS are coloured;
 other files show as plain text.
+PNG, JPEG, GIF, SVG, WebP, BMP, TIFF, ICO, AVIF and HEIF images open in fitted preview tabs. Previews are local to the IDE; image content is not sent to the assistant.
 
 Visual checks (need a graphical session, not part of the unit tests):
 
@@ -40,8 +41,8 @@ Checks after installing: `python3 -m tests.install_check`.
 
 ## How it works
 
-1. **Explore first.** The model's first call is `project_overview` (structured repository intelligence: languages, frameworks,
-   entry-point candidates, tests, manifest excerpts). For architecture, dependencies, data-flow and Mermaid diagrams it calls
+1. **Explore first.** The model's first request includes `project_overview` (languages, frameworks, entry points, a compact module/test layout,
+   and root manifest excerpts such as project scripts and setup notes). For architecture, dependencies, data-flow and Mermaid diagrams it calls
    `architecture_report`. It then uses `list_dir`, `search_code` and `read_file` (max 200 lines per call) for details that need
    paging. The file it reads is shown in the editor with the lines highlighted. Analysis is read-only and does not execute
    project code. See `tests/benchmarks/comprehension_cases.md`.

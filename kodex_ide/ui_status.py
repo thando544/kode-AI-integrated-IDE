@@ -1,6 +1,7 @@
 """The thin bar at the bottom: a message on the left, then cursor position, language and zoom on the right."""
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Callable
 
 import gi
@@ -8,6 +9,7 @@ import gi
 gi.require_version('Gtk', '4.0')
 from gi.repository import Gtk  # noqa: E402
 
+from .filetypes import IMAGE_EXTENSIONS  # noqa: E402
 from .languages_more import language_for  # noqa: E402
 
 
@@ -38,9 +40,12 @@ class StatusBar(Gtk.Box):
         self.position.set_label(f'Ln {line}, Col {column}')
 
     def show_file(self, rel: str | None) -> None:
+        self.position.set_label('')
         if rel is None:
-            self.position.set_label('')
             self.language.set_label('')
+            return
+        if Path(rel).suffix.casefold() in IMAGE_EXTENSIONS:
+            self.language.set_label('Image preview')
             return
         lang = language_for(rel)
         self.language.set_label(lang.name if lang else 'Plain text')

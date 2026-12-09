@@ -15,30 +15,47 @@ HINT = 'Enter to send · Shift+Enter for a new line'
 
 class Composer(Gtk.Box):
     def __init__(self, on_send: Callable[[str], None], on_stop: Callable[[], None]):
-        super().__init__(spacing=8, margin_start=12, margin_end=12, margin_bottom=12, margin_top=4)
+        super().__init__(margin_start=12, margin_end=12, margin_bottom=12, margin_top=4)
         self.on_send, self.on_stop = on_send, on_stop
-        self.entry = Gtk.TextView(wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=9, bottom_margin=9, left_margin=12, right_margin=12)
-        scroll = Gtk.ScrolledWindow(min_content_height=44, max_content_height=150, propagate_natural_height=True,
-                                    hscrollbar_policy=Gtk.PolicyType.NEVER)
+        self.entry = Gtk.TextView(
+            wrap_mode=Gtk.WrapMode.WORD_CHAR, top_margin=8, bottom_margin=6,
+            left_margin=12, right_margin=12, css_classes=['kodex-composer-text'],
+        )
+        scroll = Gtk.ScrolledWindow(
+            min_content_height=52, max_content_height=150, propagate_natural_height=True,
+            hscrollbar_policy=Gtk.PolicyType.NEVER, vscrollbar_policy=Gtk.PolicyType.AUTOMATIC,
+        )
         scroll.set_child(self.entry)
         self.entry.set_tooltip_text(HINT)
-        self.placeholder = Gtk.Label(label=PLACEHOLDER, xalign=0, margin_start=14, margin_top=10, valign=Gtk.Align.START,
-                                     halign=Gtk.Align.START, css_classes=['kodex-placeholder'], can_target=False)
-        overlay = Gtk.Overlay(css_classes=['kodex-input'], hexpand=True)
+        self.placeholder = Gtk.Label(
+            label=PLACEHOLDER, xalign=0, wrap=True, wrap_mode=Gtk.WrapMode.WORD_CHAR,
+            margin_start=14, margin_end=12, margin_top=9, valign=Gtk.Align.START,
+            halign=Gtk.Align.FILL, hexpand=True, css_classes=['kodex-placeholder'], can_target=False,
+        )
+        overlay = Gtk.Overlay(hexpand=True)
         overlay.set_child(scroll)
         overlay.add_overlay(self.placeholder)
         self.entry.get_buffer().connect('changed', lambda buffer: self.placeholder.set_visible(buffer.get_char_count() == 0))
         keys = Gtk.EventControllerKey()
         keys.connect('key-pressed', self._key)
         self.entry.add_controller(keys)
-        self.send_button = Gtk.Button(icon_name='go-next-symbolic', css_classes=['suggested-action', 'circular'], tooltip_text='Send',
-                                      valign=Gtk.Align.END)
-        self.stop_button = Gtk.Button(icon_name='media-playback-stop-symbolic', css_classes=['destructive-action', 'circular'],
-                                      tooltip_text='Stop', valign=Gtk.Align.END, visible=False)
+        self.send_button = Gtk.Button(label='Send', css_classes=['suggested-action', 'pill'],
+                                      tooltip_text='Send message')
+        self.stop_button = Gtk.Button(label='Stop', css_classes=['destructive-action', 'pill'],
+                                      tooltip_text='Stop response', visible=False)
         self.send_button.connect('clicked', lambda *_: self.submit())
         self.stop_button.connect('clicked', lambda *_: self.on_stop())
-        for widget in (overlay, self.send_button, self.stop_button):
-            self.append(widget)
+        footer = Gtk.Box(spacing=8, margin_start=12, margin_end=8, margin_bottom=8,
+                         css_classes=['kodex-composer-footer'])
+        hint = Gtk.Label(label='Enter to send · Shift+Enter for newline', xalign=0,
+                         hexpand=True, ellipsize=3, css_classes=['kodex-composer-hint'])
+        footer.append(hint)
+        footer.append(self.send_button)
+        footer.append(self.stop_button)
+        self.card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, css_classes=['kodex-input'], hexpand=True)
+        self.card.append(overlay)
+        self.card.append(footer)
+        self.append(self.card)
 
     def _key(self, _controller, keyval: int, _code: int, state: int) -> bool:
         if keyval in (Gdk.KEY_Return, Gdk.KEY_KP_Enter) and not state & Gdk.ModifierType.SHIFT_MASK:

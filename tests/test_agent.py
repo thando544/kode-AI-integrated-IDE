@@ -3,7 +3,14 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from kodex_ide.agent import MAX_TOOL_RESULT_CHARS, Agent, compact_messages, _request_tokens
+from kodex_ide.agent import (
+    MAX_OVERVIEW_CONTEXT_CHARS,
+    MAX_TOOL_RESULT_CHARS,
+    Agent,
+    _overview_context,
+    compact_messages,
+    _request_tokens,
+)
 from kodex_ide.providers import ProviderError
 from kodex_ide.tools import Toolbox
 
@@ -97,7 +104,31 @@ class AgentTests(unittest.TestCase):
         sent_user = next(message for message in client.requests[0]['messages'] if message['role'] == 'user')
         self.assertIn('Verified repository evidence from project_overview tool', sent_user['content'])
         encoded = sent_user['content'].split('Verified repository evidence from project_overview tool:\n', 1)[1]
-        json.loads(encoded)
+        context = json.loads(encoded)
+        self.assertIn('src/app.py', [item['path'] for item in context['important_modules']])
+        self.assertIn('test', json.dumps(context['manifest_excerpts']))
+        self.assertIn('testing', context)
+
+    def test_overview_context_stays_valid_and_bounded_for_large_projects(self):
+        overview = self.tools.call('project_overview', {})
+        overview['top_level'] = [{'path': f'src/package_{n}/', 'kind': 'dir'} for n in range(100)]
+        overview['important_modules'] = [
+            {'path': f'src/package_{n}/module.py', 'kind': 'source', 'language': 'Python'}
+            for n in range(100)
+        ]
+        overview['manifests'] = {
+            'package.json': {'text': 'x' * 10_000, 'truncated': False},
+            'README.md': {'text': 'y' * 10_000, 'truncated': False},
+        }
+
+        encoded = _overview_context(overview)
+        context = json.loads(encoded)
+
+        self.assertLessEqual(len(encoded), MAX_OVERVIEW_CONTEXT_CHARS)
+        self.assertTrue(context['context_truncated'])
+        self.assertTrue(context['important_modules'])
+        self.assertTrue(context['manifest_excerpts'])
+        self.assertTrue(context['manifest_excerpts'][0]['truncated'])
 
     def test_overview_runs_once_per_conversation_and_refreshes_on_a_later_turn(self):
         class CountingTools(Toolbox):

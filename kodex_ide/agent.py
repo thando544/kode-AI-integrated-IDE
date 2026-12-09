@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
-from typing import Any, Callable
+from typing import Any, Callable, TypeGuard, cast
 
 from .providers import ChatProvider, ProviderError
 from .tools import Toolbox
@@ -13,11 +13,12 @@ SYSTEM_PROMPT = """You are KODEX IDE, a careful coding assistant working inside 
 HOW YOU WORK
 1. The IDE runs project_overview before your first response in a conversation and includes verified results in the request. Do not call it again unless you need a refreshed overview. For architecture, dependencies, data-flow or diagrams, call architecture_report. Then use list_dir, search_code and read_file only for details the report does not already evidence. Do this before proposing any change.
 2. Prefer structured repository intelligence over guessing. Findings are marked verified, inferred or unknown — keep that distinction in your answers and cite file paths and line ranges from tool evidence.
-3. Read in small pieces. read_file returns at most 200 lines; page through longer files with start and end. Never guess what a file contains. Do not re-read ranges you already have without a reason.
-4. Never edit a file you have not read in this conversation. edit_file needs old_text copied exactly from what you read. If it fails, read the file again.
-5. Make the smallest change that solves the task. Use create_file only for genuinely new files.
-6. After a change, call run_checks (typecheck, then test) when the project has them, and report the result honestly.
-7. The user approves each edit, new file and check run. If they decline, do not retry the same change; ask what they want instead.
+3. For code changes, inspect the target's callers or neighboring implementation and the relevant tests before editing, when they exist. Follow the patterns already used in those files.
+4. Read in small pieces. read_file returns at most 200 lines; page through longer files with start and end. Never guess what a file contains. Do not re-read ranges you already have without a reason.
+5. Never edit a file you have not read in this conversation. edit_file needs old_text copied exactly from what you read. If it fails, read the file again.
+6. Make the smallest change that solves the task. Use create_file only for genuinely new files.
+7. After a change, call run_checks (typecheck, then test) when the project has them, and report the result honestly.
+8. The user approves each edit, new file and check run. If they decline, do not retry the same change; ask what they want instead.
 
 HONESTY
 - Say what you verified and what you did not. Do not claim a file was changed, or a check passed, unless the tool said so.
@@ -37,6 +38,35 @@ REQUEST_OVERHEAD_TOKENS = 128
 MAX_IDE_CONTEXT_CHARS = 6000
 MAX_OVERVIEW_CONTEXT_CHARS = 3000
 
+
+def _is_dict(value: object) -> TypeGuard[dict[object, Any]]:
+    return isinstance(value, dict)
+
+
+def _records(value: Any, limit: int) -> list[dict[object, Any]]:
+    if not isinstance(value, list):
+        return []
+    items = cast(list[Any], value)
+    records: list[dict[object, Any]] = []
+    for item in items[:limit]:
+        if _is_dict(item):
+            records.append(item)
+    return records
+
+
+def _bounded_strings(value: Any, limit: int, max_chars: int = 160) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    items = cast(list[Any], value)
+    result: list[str] = []
+    for item in items:
+        if isinstance(item, str):
+            result.append(item[:max_chars])
+            if len(result) == limit:
+                break
+    return result
+
+
 def _request_tokens(messages: list[dict[str, Any]], tools: list[dict[str, Any]]) -> int:
     """Estimate request tokens, including tool definitions."""
     payload = {'messages': messages, 'tools': tools}
@@ -48,20 +78,105 @@ def _overview_context(overview: dict[str, Any]) -> str:
     """Keep only high value overview fields for the first model request."""
     if 'error' in overview:
         return json.dumps({'error': overview['error']}, ensure_ascii=False)
-    summary = {
+    entry_points = [
+        {
+            key: str(item.get(key) or '')[:160]
+            for key in ('title', 'status', 'evidence_scope', 'path')
+            if key in item
+        }
+        for item in _records(overview.get('entry_points'), 8)
+    ]
+    top_level = [
+        {'path': str(item.get('path') or '')[:160], 'kind': str(item.get('kind') or '')[:40]}
+        for item in _records(overview.get('top_level'), 30)
+    ]
+    important_modules = [
+        {
+            key: str(item.get(key) or '')[:160]
+            for key in ('path', 'kind', 'language', 'status', 'evidence_scope')
+            if key in item
+        }
+        for item in _records(overview.get('important_modules'), 20)
+    ]
+    manifest_paths = _bounded_strings(overview.get('manifest_paths'), 40)
+    test_directories: list[str] = []
+    test_files_sample: list[str] = []
+    manifest_excerpts: list[dict[str, Any]] = []
+    summary: dict[str, Any] = {
         key: overview.get(key)
         for key in (
             'project', 'languages_by_file_count', 'ecosystems', 'package_managers',
-            'frameworks', 'entry_points', 'manifest_paths', 'files_scanned',
+            'frameworks', 'kind_counts', 'files_scanned',
             'files_indexed', 'truncated',
         )
         if key in overview
     }
-    summary['top_level'] = [
-        {'path': item.get('path'), 'kind': item.get('kind')}
-        for item in overview.get('top_level', [])[:40]
-        if isinstance(item, dict)
-    ]
+    summary.update({
+        'entry_points': entry_points,
+        'top_level': top_level,
+        'important_modules': important_modules,
+        'manifest_paths': manifest_paths,
+    })
+    testing = overview.get('testing')
+    if _is_dict(testing):
+        test_directories = _bounded_strings(testing.get('test_directories'), 10)
+        test_files_sample = _bounded_strings(testing.get('test_files_sample'), 12)
+        summary['testing'] = {
+            'test_file_count': testing.get('test_file_count', 0),
+            'test_directories': test_directories,
+            'test_files_sample': test_files_sample,
+        }
+
+    manifests = overview.get('manifests')
+    if _is_dict(manifests):
+        preferred = (
+            'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'pom.xml',
+            'build.gradle', 'build.gradle.kts', 'requirements.txt', 'setup.py',
+            'Makefile', 'CMakeLists.txt', 'tsconfig.json', 'docker-compose.yml',
+            'README.md', 'README', 'readme.md',
+        )
+        for path in preferred:
+            manifest = manifests.get(path)
+            if not _is_dict(manifest) or not manifest.get('text'):
+                continue
+            text = str(manifest.get('text'))
+            manifest_excerpts.append({
+                'path': path,
+                'text': text[:240],
+                'truncated': bool(manifest.get('truncated')) or len(text) > 240,
+            })
+            if len(manifest_excerpts) == 4:
+                break
+        summary['manifest_excerpts'] = manifest_excerpts
+
+    while len(json.dumps(summary, ensure_ascii=False, separators=(',', ':'))) > MAX_OVERVIEW_CONTEXT_CHARS:
+        summary['context_truncated'] = True
+        if len(manifest_excerpts) > 1:
+            manifest_excerpts.pop()
+        elif len(important_modules) > 8:
+            important_modules.pop()
+        elif len(top_level) > 8:
+            top_level.pop()
+        elif len(entry_points) > 4:
+            entry_points.pop()
+        elif len(test_files_sample) > 4:
+            test_files_sample.pop()
+        elif len(test_directories) > 3:
+            test_directories.pop()
+        elif len(manifest_paths) > 4:
+            manifest_paths.pop()
+        elif manifest_excerpts:
+            excerpt = manifest_excerpts[0]['text']
+            if len(excerpt) > 80:
+                manifest_excerpts[0]['text'] = excerpt[:-80]
+            else:
+                manifest_excerpts.pop()
+        elif important_modules:
+            important_modules.pop()
+        elif top_level:
+            top_level.pop()
+        else:
+            break
     return json.dumps(summary, ensure_ascii=False, separators=(',', ':'))
 
 
@@ -99,7 +214,7 @@ def _fit_user_context(
     char_budget = max(
         0,
         (int(context_limit * INPUT_CONTEXT_RATIO) - REQUEST_OVERHEAD_TOKENS) * CHARS_PER_TOKEN_ESTIMATE
-        - len(fixed) - 256,
+        - len(fixed) - 512,
     )
     ide_context = _clip_context(ide_context, MAX_IDE_CONTEXT_CHARS, 'IDE context')
     overview = _clip_context(overview, MAX_OVERVIEW_CONTEXT_CHARS, 'Repository overview')

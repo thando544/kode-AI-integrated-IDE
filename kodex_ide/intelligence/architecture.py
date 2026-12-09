@@ -208,7 +208,7 @@ def _route_to_handler_links(path: str, lines: list[str], scope: EvidenceScope) -
         re.compile(r'^\s*(?:export\s+)?(?:async\s+)?function\s+(\w+)\s*\('),
         re.compile(r'^\s*(?:public|protected|private)?\s*(?:static\s+)?[\w<>\[\]]+\s+(\w+)\s*\('),
     ]
-    # Avoid bare ".get(" — that matches dict.get and creates false handler edges.
+ 
     markers = (
         '@app.', '@router.', '@api.', 'Route::', 'RequestMapping', 'GetMapping', 'PostMapping',
         'HandleFunc', 'app.get(', 'app.post(', 'app.put(', 'app.delete(', 'app.patch(',

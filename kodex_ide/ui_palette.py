@@ -18,47 +18,66 @@ class Command:
     keywords: str = ''
 
 
-class CommandPalette(Gtk.SearchEntry):
-    """A searchable, keyboard navigable command list."""
+class CommandPalette(Gtk.Box):
+    """A compact command-center button with a searchable, keyboard-navigable palette."""
 
     def __init__(self):
-        super().__init__(placeholder_text='Search commands  Ctrl+Shift+P',
-                         width_chars=26, css_classes=['kodex-command-search'])
+        super().__init__(hexpand=True, halign=Gtk.Align.CENTER)
         self.commands: list[Command] = []
         self.rows: list[Gtk.ListBoxRow] = []
         self.selected = 0
+
+        self.trigger = Gtk.Button(css_classes=['kodex-command-center'],
+                                  tooltip_text='Show commands (Ctrl+Shift+P)')
+        self.trigger.set_size_request(300, -1)
+        trigger_content = Gtk.Box(spacing=8)
+        trigger_content.append(Gtk.Image(icon_name='system-search-symbolic'))
+        trigger_content.append(Gtk.Label(label='Search commands', xalign=0, hexpand=True,
+                                         css_classes=['kodex-command-label']))
+        trigger_content.append(Gtk.Label(label='Ctrl+Shift+P',
+                                         css_classes=['kodex-command-shortcut']))
+        self.trigger.set_child(trigger_content)
+        self.append(self.trigger)
+
+        self.entry = Gtk.SearchEntry(placeholder_text='Type a command…',
+                                     css_classes=['kodex-command-search'])
         self.listbox = Gtk.ListBox(selection_mode=Gtk.SelectionMode.SINGLE,
                                    css_classes=['kodex-palette-list'])
         self.listbox.connect('row-activated', self._activated)
-        scroll = Gtk.ScrolledWindow(min_content_width=440, max_content_height=440,
+        scroll = Gtk.ScrolledWindow(min_content_width=420, max_content_height=400,
                                     hscrollbar_policy=Gtk.PolicyType.NEVER)
         scroll.set_child(self.listbox)
-        self.popover = Gtk.Popover(child=scroll, position=Gtk.PositionType.BOTTOM)
-        self.popover.set_parent(self)
-        self.connect('search-changed', self._filter)
-        self.connect('activate', self._accept)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8,
+                          margin_top=10, margin_bottom=8, margin_start=10, margin_end=10)
+        content.append(self.entry)
+        content.append(scroll)
+        self.popover = Gtk.Popover(child=content, position=Gtk.PositionType.BOTTOM)
+        self.popover.set_parent(self.trigger)
+        self.trigger.connect('clicked', lambda *_: self.open())
+        self.entry.connect('search-changed', self._filter)
+        self.entry.connect('activate', self._accept)
         keys = Gtk.EventControllerKey()
         keys.connect('key-pressed', self._key_pressed)
-        self.add_controller(keys)
+        self.entry.add_controller(keys)
 
     def set_commands(self, commands: list[Command]) -> None:
         self.commands = commands
         self._filter()
 
     def open(self) -> None:
-        self.set_text('')
+        self.entry.set_text('')
         self.popover.popup()
-        self.grab_focus()
+        self.entry.grab_focus()
         self._filter()
 
     def close(self) -> None:
         self.popover.popdown()
-        self.set_text('')
+        self.entry.set_text('')
 
     def _filter(self, *_args) -> None:
         while child := self.listbox.get_first_child():
             self.listbox.remove(child)
-        query = self.get_text().strip().casefold()
+        query = self.entry.get_text().strip().casefold()
         self.rows.clear()
         for command in self.commands:
             searchable = f'{command.title} {command.detail} {command.keywords}'.casefold()

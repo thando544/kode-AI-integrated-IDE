@@ -36,13 +36,19 @@ BASE = Template("""
 .kodex-shell-brand windowtitle { font-weight: 750; }
 .kodex-activity-rail { background: $panel; border-right: 1px solid $border; padding: 8px 5px; min-width: 42px; }
 .kodex-activity-rail button { min-width: 34px; min-height: 34px; padding: 5px; border-radius: 7px; }
+.kodex-activity-rail button:hover { background-color: $hover; }
 .kodex-activity-rail button:checked { background: alpha($accent, 0.20); color: $accent; }
-.kodex-command-search { min-width: 240px; }
+.kodex-command-center { min-height: 34px; padding: 0 10px; background-color: $bg; color: $fg; border: 1px solid $border; border-radius: 6px; box-shadow: none; }
+.kodex-command-center:hover { border-color: alpha($accent, 0.65); }
+.kodex-command-label { opacity: 0.78; }
+.kodex-command-shortcut { font-size: 8pt; opacity: 0.55; padding: 2px 5px; border: 1px solid $border; border-radius: 4px; }
+.kodex-command-search { min-width: 280px; }
 .kodex-palette-list { padding: 5px; }
 .kodex-palette-list row { border-radius: 6px; }
 .kodex-palette-list row:selected { background: $selrow; }
 .kodex-palette-title { font-weight: 650; }
 .kodex-palette-detail { font-size: 8.5pt; opacity: 0.62; }
+.kodex-editor-tabs { background-color: $panel; border-bottom: 1px solid $border; }
 .kodex-provider-state { font-size: 8pt; opacity: 0.65; padding: 0 5px; }
 .kodex-terminal-panel { background-color: $side; border-top: 1px solid $border; }
 .kodex-terminal-title { font-weight: 700; padding: 0 8px; }
@@ -63,6 +69,10 @@ BASE = Template("""
 .kodex-chat-header { padding: 9px 12px 9px 14px; border-bottom: 1px solid $border; }
 .kodex-chat-header dropdown { min-height: 30px; }
 .kodex-brand { font-weight: 800; letter-spacing: 1px; }
+.kodex-model-picker { min-height: 44px; background-color: $panel; color: $fg; border: 1px solid $border; border-radius: 9px; box-shadow: none; }
+.kodex-model-picker:hover, .kodex-model-picker:active { background-color: $hover; border-color: alpha($accent, 0.6); }
+.kodex-model-picker-title { font-size: 9.5pt; font-weight: 650; }
+.kodex-model-section { font-size: 8pt; font-weight: 750; letter-spacing: 0.6px; opacity: 0.62; }
 .kodex-model { font-size: 8.5pt; opacity: 0.6; }
 .kodex-user { background-color: $accent; color: $accent_fg; border-radius: 16px 16px 4px 16px; padding: 8px 13px; }
 .kodex-author { font-size: 8pt; font-weight: 700; letter-spacing: 1px; color: $accent; }
@@ -73,14 +83,21 @@ BASE = Template("""
 .kodex-step-ok { color: $good; }
 .kodex-codeblock { background-color: $bg; border-radius: 10px; border: 1px solid $border; }
 .kodex-codehead { background-color: $panel; border-radius: 10px 10px 0 0; padding: 2px 6px 2px 12px; font-size: 8.5pt; }
+.kodex-image-toolbar { background-color: $panel; border-bottom: 1px solid $border; }
+.kodex-image-title { font-size: 9pt; }
+.kodex-image-meta { font-size: 8.5pt; opacity: 0.6; }
+.kodex-image-canvas { background-color: $bg; }
 .kodex-approval { background-color: $panel; border-radius: 12px; border: 1px solid $warn; }
 .kodex-approval-title { font-weight: 700; }
 .kodex-diff, .kodex-diff text { background-color: $bg; color: $fg; font-family: $font; font-size: 9.5pt; }
 .kodex-notice { background-color: $bad_bg; color: $bad; border-radius: 10px; padding: 8px 12px; }
 .kodex-info { font-size: 8.5pt; opacity: 0.55; }
-.kodex-input { background-color: $panel; border-radius: 14px; border: 1px solid $border; }
+.kodex-input { background-color: $panel; border-radius: 12px; border: 1px solid $border; }
 .kodex-input:focus-within { border-color: $accent; }
 .kodex-input text { background-color: transparent; }
+.kodex-composer-text, .kodex-composer-text text { background-color: transparent; color: $fg; }
+.kodex-composer-footer { border-top: 1px solid $border; padding-top: 6px; }
+.kodex-composer-hint { font-size: 8pt; opacity: 0.5; }
 .kodex-placeholder { opacity: 0.45; }
 .kodex-busy { font-size: 9pt; opacity: 0.7; }
 .kodex-suggest { border-radius: 99px; padding: 5px 14px; }

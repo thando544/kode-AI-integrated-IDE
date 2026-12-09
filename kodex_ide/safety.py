@@ -13,7 +13,7 @@ SKIP_DIRS = frozenset({
     '.git', 'node_modules', 'dist', 'build', '.next', 'coverage', '__pycache__', '.venv', 'venv',
     '.turbo', 'target', '.idea', '.gradle', '.mypy_cache', '.pytest_cache', 'vendor', '.secrets',
 })
-# Never readable, even when asked for by exact path.
+
 BLOCKED_PARTS = frozenset({'.git', '.secrets'})
 SECRET_NAMES = frozenset({'id_rsa', 'id_ed25519', 'id_ecdsa', '.netrc', '.npmrc', '.pypirc', 'secrets'})
 SECRET_SUFFIXES = ('.pem', '.key', '.p12', '.pfx', '.sqlite', '.sqlite-wal', '.sqlite-shm', '.db')

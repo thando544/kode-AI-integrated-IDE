@@ -8,6 +8,8 @@ class FileTypeTests(unittest.TestCase):
     def test_known_files(self):
         self.assertEqual(badge_for('app.py').text, 'PY')
         self.assertEqual(badge_for('App.TSX').key, 'ts')
+        self.assertEqual(badge_for('diagram.SVGZ').key, 'img')
+        self.assertEqual(badge_for('photo.avif').key, 'img')
         self.assertEqual(badge_for('Dockerfile').key, 'docker')
         self.assertEqual(badge_for('package.json').key, 'npm')
         self.assertEqual(badge_for('data.json').key, 'json')

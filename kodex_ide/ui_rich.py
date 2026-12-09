@@ -44,8 +44,9 @@ def code_block(text: str, lang_name: str) -> Gtk.Widget:
 
 
 def _text_label(markup: str, css: list[str] | None = None, margin_start: int = 0) -> Gtk.Label:
-    label = Gtk.Label(wrap=True, xalign=0, selectable=True, use_markup=True, max_width_chars=CHAT_WIDTH_CHARS,
-                      css_classes=css or [], margin_start=margin_start, wrap_mode=2)
+    label = Gtk.Label(wrap=True, wrap_mode=Gtk.WrapMode.WORD, xalign=0, hexpand=True,
+                      selectable=True, use_markup=True, max_width_chars=CHAT_WIDTH_CHARS,
+                      css_classes=css or [], margin_start=margin_start)
     label.set_markup(markup)
     return label
 

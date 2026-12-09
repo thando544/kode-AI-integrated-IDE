@@ -22,7 +22,7 @@ class ChatItems:
         self._assistant_message = None
         self._assistant_text = ''
         bubble = Gtk.Label(label=text, wrap=True, xalign=0, selectable=True, max_width_chars=44, css_classes=['kodex-user'], wrap_mode=2)
-        row = Gtk.Box(halign=Gtk.Align.END, margin_start=40)
+        row = Gtk.Box(halign=Gtk.Align.END, hexpand=True, margin_start=24)
         row.append(bubble)
         self._add(row)
 
@@ -55,7 +55,8 @@ class ChatItems:
         """A one-line activity row. The outcome is added to the same row when the tool finishes."""
         icon = Gtk.Image(icon_name=ICONS.get(name, 'emblem-system-symbolic'), pixel_size=14, css_classes=['dim-label'])
         title = Gtk.Label(label=describe_call(name, args), xalign=0, hexpand=True, ellipsize=3, css_classes=['kodex-step'])
-        detail = Gtk.Label(label='', xalign=1, css_classes=['kodex-step-detail'])
+        detail = Gtk.Label(label='', xalign=1, ellipsize=3, max_width_chars=20,
+                           css_classes=['kodex-step-detail'])
         row = Gtk.Box(spacing=8, margin_start=2)
         for widget in (icon, title, detail):
             row.append(widget)

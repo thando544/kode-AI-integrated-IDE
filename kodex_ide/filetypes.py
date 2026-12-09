@@ -26,10 +26,14 @@ BY_EXTENSION = {
     '.zsh': Badge('SH', 'sh'), '.html': Badge('</>', 'html'), '.htm': Badge('</>', 'html'), '.css': Badge('CSS', 'css'),
     '.scss': Badge('CSS', 'css'), '.json': Badge('{}', 'json'), '.yml': Badge('YML', 'yaml'), '.yaml': Badge('YML', 'yaml'),
     '.toml': Badge('TML', 'yaml'), '.md': Badge('MD', 'md'), '.sql': Badge('SQL', 'sql'), '.xml': Badge('XML', 'xml'),
-    '.png': Badge('IMG', 'img'), '.jpg': Badge('IMG', 'img'), '.jpeg': Badge('IMG', 'img'), '.gif': Badge('IMG', 'img'),
-    '.svg': Badge('SVG', 'img'), '.webp': Badge('IMG', 'img'), '.ico': Badge('ICO', 'img'), '.lock': Badge('LCK', 'lock'),
+    '.png': Badge('IMG', 'img'), '.jpg': Badge('IMG', 'img'), '.jpeg': Badge('IMG', 'img'), '.jpe': Badge('IMG', 'img'),
+    '.gif': Badge('IMG', 'img'), '.svg': Badge('SVG', 'img'), '.svgz': Badge('SVG', 'img'),
+    '.webp': Badge('IMG', 'img'), '.bmp': Badge('IMG', 'img'), '.tif': Badge('IMG', 'img'),
+    '.tiff': Badge('IMG', 'img'), '.avif': Badge('IMG', 'img'), '.heic': Badge('IMG', 'img'),
+    '.heif': Badge('IMG', 'img'), '.ico': Badge('ICO', 'img'), '.lock': Badge('LCK', 'lock'),
     '.txt': Badge('TXT', 'txt'), '.log': Badge('LOG', 'txt'), '.sqlite': Badge('DB', 'sql'),
 }
+IMAGE_EXTENSIONS = frozenset(ext for ext, badge in BY_EXTENSION.items() if badge.key == 'img')
 BY_NAME = {
     'dockerfile': Badge('DKR', 'docker'), 'docker-compose.yml': Badge('DKR', 'docker'), 'docker-compose.yaml': Badge('DKR', 'docker'),
     'docker-compose.override.yml': Badge('DKR', 'docker'), 'docker-compose.override.yaml': Badge('DKR', 'docker'),
