@@ -17,6 +17,7 @@ HANDLERS: dict[str, Handler] = {
     'list_dir': readers.list_dir,
     'search_code': readers.search_code,
     'read_file': readers.read_file,
+    'diagnose_file': readers.diagnose_file,
     'edit_file': writers.edit_file,
     'create_file': writers.create_file,
     'run_checks': writers.run_checks,

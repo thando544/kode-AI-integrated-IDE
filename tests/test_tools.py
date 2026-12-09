@@ -4,6 +4,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from kodex_ide.tools import Toolbox
+from kodex_ide.writers import check_command
 
 from .fixtures import make_project
 
@@ -47,6 +48,25 @@ class ToolTests(unittest.TestCase):
         (self.root / 'large.txt').write_bytes(b'x' * (1_048_577))
         self.assertIn('error', self.tools.call('read_file', {'path': 'large.txt'}))
 
+    def test_diagnose_file_reports_safe_parser_results(self):
+        source = self.root / 'src' / 'app.py'
+        source.write_text('def broken(:\n    pass\n')
+
+        result = self.tools.call('diagnose_file', {'path': 'src/app.py'})
+
+        self.assertTrue(result['supported'])
+        self.assertEqual(result['checked'], 'built-in-safe-parsers')
+        self.assertEqual(result['diagnostics'][0]['code'], 'python.syntax')
+        self.assertEqual(result['diagnostics'][0]['line'], 1)
+
+    def test_diagnose_file_marks_unsupported_languages(self):
+        (self.root / 'src' / 'app.ts').write_text('const value: = 1\n')
+        result = self.tools.call('diagnose_file', {'path': 'src/app.ts'})
+
+        self.assertFalse(result['supported'])
+        self.assertEqual(result['checked'], 'unsupported')
+        self.assertEqual(result['diagnostics'], [])
+
     def test_directory_listing_handles_inaccessible_directory(self):
         with patch.object(Path, 'iterdir', side_effect=PermissionError('permission denied')):
             result = self.tools.call('list_dir', {'path': ''})
@@ -73,10 +93,30 @@ class ToolTests(unittest.TestCase):
         self.assertIn('error', self.tools.call('create_file', {'path': '../evil.py', 'content': 'x'}))
         self.assertIn('error', self.tools.call('create_file', {'path': '.env.local', 'content': 'x'}))
 
-    def test_checks_use_only_project_scripts(self):
+    def test_checks_require_a_project_configuration(self):
         self.assertEqual(self.tools.call('run_checks', {'check': 'test'})['status'], 'passed')
         self.assertEqual(self.tools.call('run_checks', {'check': 'typecheck'})['status'], 'not_configured')
         self.assertIn('error', self.tools.call('run_checks', {'check': 'rm -rf /'}))
+
+    def test_typecheck_uses_an_installed_checker_only_when_project_configured(self):
+        pyproject = self.root / 'pyproject.toml'
+        pyproject.write_text('[tool.mypy]\nstrict = true\n')
+        with patch('kodex_ide.writers.shutil.which', side_effect=lambda name: '/usr/bin/mypy' if name == 'mypy' else None):
+            self.assertEqual(check_command(self.tools.project, 'typecheck'), ['mypy', '.'])
+
+        pyproject.write_text('[project]\nname = "sample"\n')
+        with patch('kodex_ide.writers.shutil.which', return_value='/usr/bin/mypy'):
+            self.assertIsNone(check_command(self.tools.project, 'typecheck'))
+
+    def test_go_vet_requires_a_project_module_and_installed_tool(self):
+        (self.root / 'go.mod').write_text('module example.test/app\n')
+        with patch('kodex_ide.writers.shutil.which', side_effect=lambda name: '/usr/bin/go' if name == 'go' else None):
+            self.assertEqual(check_command(self.tools.project, 'typecheck'), ['go', 'vet', './...'])
+
+    def test_typescript_check_requires_project_config_and_compiler(self):
+        (self.root / 'tsconfig.json').write_text('{}\n')
+        with patch('kodex_ide.writers.shutil.which', side_effect=lambda name: '/usr/bin/tsc' if name == 'tsc' else None):
+            self.assertEqual(check_command(self.tools.project, 'typecheck'), ['/usr/bin/tsc', '--noEmit'])
 
     def test_unknown_tool(self):
         self.assertIn('error', self.tools.call('shell', {'cmd': 'ls'}))

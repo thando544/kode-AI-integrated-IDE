@@ -108,6 +108,23 @@ class AgentTests(unittest.TestCase):
         self.assertIn('src/app.py', [item['path'] for item in context['important_modules']])
         self.assertIn('test', json.dumps(context['manifest_excerpts']))
         self.assertIn('testing', context)
+        self.assertIn('language_profiles', context['conventions'])
+        self.assertEqual(context['important_modules'][0]['path'], 'src/app.py')
+
+    def test_agent_can_request_safe_file_diagnostics(self):
+        self.target.write_text('def broken(:\n    pass\n')
+        self.agent([
+            {'tool_calls': [call('diagnose_file', path='src/app.py')]},
+            {'content': 'The file has a syntax error.'},
+        ]).run('Check this file for syntax errors.')
+
+        result = next(
+            event.data['result']
+            for event in self.events
+            if event.kind == 'tool_result' and event.text == 'diagnose_file'
+        )
+        self.assertEqual(result['diagnostics'][0]['code'], 'python.syntax')
+        self.assertFalse(any(event.kind == 'error' for event in self.events))
 
     def test_overview_context_stays_valid_and_bounded_for_large_projects(self):
         overview = self.tools.call('project_overview', {})
@@ -120,6 +137,13 @@ class AgentTests(unittest.TestCase):
             'package.json': {'text': 'x' * 10_000, 'truncated': False},
             'README.md': {'text': 'y' * 10_000, 'truncated': False},
         }
+        overview['conventions'] = {
+            'formatting_configs': [{'path': f'config-{n}.json'} for n in range(20)],
+            'architectural_patterns': [
+                {'name': f'pattern-{n}', 'count': n, 'examples': [{'name': 'x' * 100}]}
+                for n in range(20)
+            ],
+        }
 
         encoded = _overview_context(overview)
         context = json.loads(encoded)
@@ -127,6 +151,7 @@ class AgentTests(unittest.TestCase):
         self.assertLessEqual(len(encoded), MAX_OVERVIEW_CONTEXT_CHARS)
         self.assertTrue(context['context_truncated'])
         self.assertTrue(context['important_modules'])
+        self.assertTrue(context['conventions']['architectural_patterns'])
         self.assertTrue(context['manifest_excerpts'])
         self.assertTrue(context['manifest_excerpts'][0]['truncated'])
 

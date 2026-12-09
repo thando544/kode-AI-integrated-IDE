@@ -7,6 +7,7 @@ from typing import Any
 from ..safety import Project
 from .architecture import analyse_architecture
 from .cache import ContentCache
+from .conventions import analyze_conventions
 from .deps import import_relationships, package_dependencies
 from .entrypoints import discover_entrypoints, discover_startup_relationships
 from .manifests import discover_manifests, summarize_stack
@@ -73,9 +74,49 @@ class RepositoryIntelligence:
         overview = report.get('project_overview') or {}
         stack = report.get('technology_stack') or {}
         entrypoints = report.get('application_entry_points') or []
+        module_map = report.get('module_map') or []
+        module_paths = {
+            item.get('path')
+            for item in module_map
+            if item.get('kind') == 'source' and item.get('evidence_scope') == 'production'
+        }
+        entrypoint_paths = {
+            (item.get('evidence') or [{}])[0].get('path')
+            for item in entrypoints
+            if item.get('evidence_scope', 'production') == 'production'
+        }
+        import_counts: dict[str, int] = {}
+        imported_by_module: dict[str, int] = {}
+        for relation in (report.get('dependency_map') or {}).get('import_relationships') or []:
+            if (
+                relation.get('evidence_scope') == 'production'
+                and relation.get('status') == 'verified'
+            ):
+                target = relation.get('target')
+                if target in module_paths:
+                    import_counts[target] = import_counts.get(target, 0) + 1
+                    source = relation.get('source')
+                    if source in module_paths:
+                        imported_by_module[source] = imported_by_module.get(source, 0) + 1
+        important_modules = [
+            item for item in module_map
+            if item.get('path') in module_paths
+        ]
+        important_modules.sort(key=lambda item: (
+            -(
+                (100 if item.get('path') in entrypoint_paths else 0)
+                + min(import_counts.get(item.get('path'), 0), 20) * 3
+                + min(imported_by_module.get(item.get('path'), 0), 10) * 3
+            ),
+            str(item.get('path') or '').count('/'),
+            str(item.get('path') or ''),
+        ))
         return {
             'project': overview.get('project') or self.project.name,
-            'top_level': overview.get('top_level') or [],
+            'top_level': [
+                item for item in (overview.get('top_level') or [])
+                if item.get('kind') == 'dir'
+            ],
             'languages_by_file_count': overview.get('languages_by_file_count') or {},
             'files_scanned': overview.get('files_seen') or overview.get('files_indexed') or 0,
             'files_indexed': overview.get('files_indexed') or 0,
@@ -100,9 +141,10 @@ class RepositoryIntelligence:
                     for key in ('path', 'kind', 'language', 'status', 'evidence_scope')
                     if key in item
                 }
-                for item in (report.get('module_map') or [])[:40]
+                for item in important_modules[:24]
             ],
             'manifest_paths': stack.get('manifest_paths') or [],
+            'conventions': report.get('conventions') or {},
             'testing': {
                 'test_file_count': (report.get('testing_infrastructure') or {}).get('test_file_count', 0),
                 'test_directories': (report.get('testing_infrastructure') or {}).get('test_directories') or [],
@@ -128,6 +170,12 @@ class RepositoryIntelligence:
         architecture = analyse_architecture(scan, self.cache)
         testing = self._testing(scan, manifests)
         modules = self._module_map(scan)
+        conventions = analyze_conventions(
+            scan,
+            self.cache,
+            architecture,
+            relationships_to_dicts(imports),
+        )
         observations = self._observations(
             scan, stack, entrypoints, architecture, testing, import_meta=import_meta,
         )
@@ -169,6 +217,7 @@ class RepositoryIntelligence:
                 'import_relationships': relationships_to_dicts(imports),
             },
             'architecture': architecture,
+            'conventions': conventions,
             'testing': testing,
             'observations': observations,
             'limitations': limitations,

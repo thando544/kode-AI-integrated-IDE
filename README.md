@@ -19,6 +19,12 @@ bindings (`gir1.2-vte-3.91`) alongside GTK4 and libadwaita.
 Syntax colours are built in (no extra packages). The theme follows your system dark/light setting
 (One Dark / One Light colours). Python, JavaScript/TypeScript, Java, C#, C, C++, Go, Rust, shell, JSON, YAML, SQL, HTML and CSS are coloured;
 other files show as plain text.
+Safe diagnostics run on save for Python syntax/imports and JSON, TOML and XML syntax; the editor also has a manual file check.
+Python import checks use the project `.venv`/`venv` when present, otherwise the Python environment running KODEX. Findings are advisory.
+The coding assistant receives diagnostics for the active buffer and can diagnose other supported files. Inline AI suggestions are previewed;
+Accept inserts them into the unsaved editor buffer, and changes reach disk only when you save.
+Use **Run Project Type Check…** or ask the assistant to run checks for configured npm scripts, TypeScript `tsconfig.json`,
+Python pyright/mypy/ruff, Go vet or Rust cargo check (when the checker is installed). Project commands never run on save and require approval.
 PNG, JPEG, GIF, SVG, WebP, BMP, TIFF, ICO, AVIF and HEIF images open in fitted preview tabs. Previews are local to the IDE; image content is not sent to the assistant.
 
 Visual checks (need a graphical session, not part of the unit tests):
@@ -41,8 +47,9 @@ Checks after installing: `python3 -m tests.install_check`.
 
 ## How it works
 
-1. **Explore first.** The model's first request includes `project_overview` (languages, frameworks, entry points, a compact module/test layout,
-   and root manifest excerpts such as project scripts and setup notes). For architecture, dependencies, data-flow and Mermaid diagrams it calls
+1. **Explore first.** The model's first request includes `project_overview` (languages, frameworks, entry points, prioritized source modules,
+   test layout, and evidence-backed coding-convention hints, alongside root manifest excerpts such as project scripts). For architecture,
+   dependencies, data-flow, coding conventions and Mermaid diagrams it calls
    `architecture_report`. It then uses `list_dir`, `search_code` and `read_file` (max 200 lines per call) for details that need
    paging. The file it reads is shown in the editor with the lines highlighted. Analysis is read-only and does not execute
    project code. See `tests/benchmarks/comprehension_cases.md`.
@@ -50,7 +57,7 @@ Checks after installing: `python3 -m tests.install_check`.
 3. **You approve every change.** `edit_file` (shown as a diff), `create_file` and `run_checks` wait for Approve or Decline.
 4. **Bounded.** 16 steps per task. At most 2 nudges when the model says "let me do X" but forgets to call the tool.
 5. **Safe paths.** Everything stays inside the opened folder. Symlink escapes, `..`, `.env`, keys, `.git` and
-   `.secrets` are refused. `run_checks` only runs the project's own `npm` typecheck/check/test script, or `pytest`, with a minimal environment.
+   `.secrets` are refused. `run_checks` uses a minimal environment and requires approval because configured tools can execute project code.
 
 ## Training data
 

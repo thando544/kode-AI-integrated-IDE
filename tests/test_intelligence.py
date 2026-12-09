@@ -319,6 +319,34 @@ class EngineTests(unittest.TestCase):
         modules = [item['path'] for item in report['module_map']]
         self.assertTrue(any('alembic' in path for path in modules))
 
+    def test_conventions_are_evidence_backed_and_scoped(self):
+        (self.root / '.editorconfig').write_text('root = true\n')
+        (self.root / 'tests' / 'test_style.py').write_text(
+            'import unittest\n\nclass StyleTests(unittest.TestCase):\n    pass\n'
+        )
+        report = self.engine.analyze(force=True)
+        conventions = report['conventions']
+
+        self.assertEqual(conventions['formatting_configs'][0]['path'], '.editorconfig')
+        self.assertEqual(conventions['formatting_configs'][0]['status'], 'verified')
+        self.assertTrue(conventions['language_profiles'])
+        python_profile = conventions['language_profiles'][0]
+        self.assertEqual(python_profile['language'], 'Python')
+        self.assertGreater(python_profile['sampled_signatures'], 0)
+        self.assertEqual(python_profile['status'], 'inferred')
+        self.assertTrue(all(
+            example['evidence_scope'] == 'production'
+            for example in python_profile['examples']
+        ))
+        self.assertIn('unittest', [item['name'] for item in conventions['test_patterns']])
+
+    def test_overview_prioritizes_production_source_modules(self):
+        overview = self.engine.overview()
+        module_paths = [item['path'] for item in overview['important_modules']]
+
+        self.assertIn('app/main.py', module_paths[:5])
+        self.assertTrue(all(item['kind'] == 'source' for item in overview['important_modules']))
+
     def test_index_invalidation(self):
         first = self.engine.analyze(force=True)
         self.assertFalse(first['index_meta']['reused'])
@@ -334,6 +362,7 @@ class EngineTests(unittest.TestCase):
         self.assertIn('flowchart', mermaid)
         text = render_text_report(report)
         self.assertIn('Technology stack', text)
+        self.assertIn('Repository conventions', text)
         self.assertIn('Known limitations', text)
         self.assertIn('```mermaid', text)
 
@@ -349,6 +378,8 @@ class EngineTests(unittest.TestCase):
         self.assertIn('entry_points', overview)
         report = tools.call('architecture_report', {'section': 'entrypoints'})
         self.assertEqual(report['section'], 'application_entry_points')
+        conventions = tools.call('architecture_report', {'section': 'conventions'})
+        self.assertIn('conventions', conventions)
         after = {
             path.relative_to(self.root): path.read_bytes()
             for path in self.root.rglob('*')
@@ -825,6 +856,7 @@ class CacheLifecycleDeterminismTests(unittest.TestCase):
             'dependency_map',
             'data_flow_analysis',
             'testing_infrastructure',
+            'conventions',
             'architecture_diagram_mermaid',
             'known_limitations',
         ):

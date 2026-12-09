@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .common import MAX_READ_LINES, ToolError, clip, int_arg, read_text
+from .diagnostics import diagnose_text, supports_diagnostics
 from .intelligence import RepositoryIntelligence
 from .safety import SKIP_DIRS, Project, is_secret_name
 from .ignore import IgnoreMatcher
@@ -78,6 +79,19 @@ def read_file(project: Project, args: dict[str, Any]) -> dict[str, Any]:
     chunk = [{'line': n, 'text': clip(lines[n - 1])} for n in range(start, last + 1)]
     return {'path': project.rel(path), 'start': start if chunk else 0, 'end': last if chunk else 0,
             'total_lines': len(lines), 'more_below': last < len(lines), 'lines': chunk}
+
+
+def diagnose_file(project: Project, args: dict[str, Any]) -> dict[str, Any]:
+    path = project.resolve(str(args.get('path', '')))
+    text = read_text(path)
+    rel = project.rel(path)
+    diagnostics = diagnose_text(project, rel, text)
+    return {
+        'path': rel,
+        'supported': supports_diagnostics(rel),
+        'diagnostics': [item.to_dict() for item in diagnostics],
+        'checked': 'built-in-safe-parsers' if supports_diagnostics(rel) else 'unsupported',
+    }
 
 
 def search_code(project: Project, args: dict[str, Any]) -> dict[str, Any]:
@@ -160,6 +174,7 @@ def architecture_report(project: Project, args: dict[str, Any]) -> dict[str, Any
         'data_flow_analysis': 'data_flow_analysis',
         'testing': 'testing_infrastructure',
         'testing_infrastructure': 'testing_infrastructure',
+        'conventions': 'conventions',
         'observations': 'architectural_observations',
         'architectural_observations': 'architectural_observations',
         'limitations': 'known_limitations',
@@ -171,7 +186,7 @@ def architecture_report(project: Project, args: dict[str, Any]) -> dict[str, Any
     if key is None:
         raise ToolError(
             'Unknown section. Use all, overview, stack, entrypoints, modules, dependencies, '
-            'data_flow, testing, observations, limitations, or mermaid.'
+            'data_flow, testing, conventions, observations, limitations, or mermaid.'
         )
     return {
         'section': key,

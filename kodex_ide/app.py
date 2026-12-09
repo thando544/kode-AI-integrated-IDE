@@ -16,6 +16,7 @@ from . import app_keys, ui_theme  # noqa: E402
 from .app_chrome import ChromeActions  # noqa: E402
 from .app_jump import JumpActions  # noqa: E402
 from .app_project import ProjectActions  # noqa: E402
+from .code_suggestions import CodeSuggestionTarget, generate_code_suggestion  # noqa: E402
 from .controller import Controller  # noqa: E402
 from .documents import Documents  # noqa: E402
 from .providers import ProviderError, create_provider_from_settings  # noqa: E402
@@ -25,6 +26,7 @@ from .providers.ollama import PROVIDER_ID as OLLAMA_PROVIDER_ID  # noqa: E402
 from .safety import Project  # noqa: E402
 from .settings import Settings  # noqa: E402
 from .ui_chat import ChatPanel  # noqa: E402
+from .ui_codeview import CodeView  # noqa: E402
 from .ui_editor import Editor  # noqa: E402
 from .ui_menu import AppearanceMenu  # noqa: E402
 from .ui_palette import Command, CommandPalette  # noqa: E402
@@ -57,7 +59,7 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
         self.status = StatusBar()
         self.tree = FileTree(self.open_file, self.status.say, self._explorer_mutation_guard)
         self.editor = Editor(self.status.say, self.dirty_changed, self.cursor_moved, self.tab_changed,
-                             self.choose_folder)
+                             self.choose_folder, self._request_code_suggestion)
         self.chat = ChatPanel(
             lambda text: self.controller.send(text), lambda: self.controller.stop(),
             lambda: self.controller.new_conversation(), self._provider_changed, self._model_changed,
@@ -124,8 +126,18 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
             f'Language: {view.language_name or "unknown"}',
             f'Cursor: line {cursor_line}, column {cursor_column}',
             f'Unsaved changes: {"yes" if document and document.dirty else "no"}',
-            'Active editor contents:',
         ])
+        if not view.diagnostics_checked:
+            lines.append('Diagnostics: not run since the active editor was last changed.')
+        elif not view.diagnostics:
+            lines.append('Diagnostics: no issues found by built-in checks in the current editor buffer.')
+        else:
+            lines.append('Current editor diagnostics (computed from the current buffer):')
+            lines.extend(
+                f'{item.path}:{item.line}:{item.column} {item.severity} ({item.code}): {item.message}'
+                for item in view.diagnostics[:20]
+            )
+        lines.append('Active editor contents:')
 
         if len(source) > 6000:
             source = source[:6000] + (
@@ -135,6 +147,46 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
 
         lines.append(source or '[The active file is empty.]')
         return 'IDE CONTEXT (captured when the request was sent)\n' + '\n'.join(lines)
+
+    def _request_code_suggestion(self, rel: str, target: CodeSuggestionTarget, task: str) -> None:
+        view = self.editor.view_for(rel)
+        if view is None:
+            return
+        provider, model = self.provider, str(self.settings.provider_values()['model'])
+
+        def work() -> None:
+            try:
+                suggestion = generate_code_suggestion(provider, model, target, task)
+            except (ProviderError, OSError, TimeoutError, ValueError) as error:
+                GLib.idle_add(self._complete_code_suggestion, view, target, None, str(error))
+                return
+            GLib.idle_add(self._complete_code_suggestion, view, target, suggestion, '')
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _complete_code_suggestion(
+        self,
+        view: CodeView,
+        target: CodeSuggestionTarget,
+        suggestion: str | None,
+        error: str,
+    ) -> bool:
+        if self.editor.view_for(target.path) is not view:
+            return False
+        if suggestion is None:
+            view.suggestion_failed(error or 'The provider could not generate a code suggestion.')
+        else:
+            view.show_suggestion(target, suggestion)
+        return False
+
+    def _run_project_type_check(self) -> None:
+        if self.controller.busy:
+            self.status.say('Wait for the current AI request to finish before running project checks.')
+            return
+        self.controller.send(
+            'Run the configured project type check using run_checks with check=typecheck. '
+            'Do not edit files. Report the exact result.'
+        )
 
     def _terminal_working_directory(self) -> str:
         return str(self.project.root) if self.project else str(Path.home())
@@ -244,6 +296,8 @@ class Window(ProjectActions, ChromeActions, JumpActions, Adw.ApplicationWindow):
             commands[1:1] = [
                 Command('New File…', 'Create a file in the selected explorer folder', self._new_file, 'file create'),
                 Command('New Folder…', 'Create a folder in the selected explorer folder', self._new_folder, 'directory create'),
+                Command('Run Project Type Check…', 'Run a configured project checker after approval',
+                        self._run_project_type_check, 'typecheck diagnostics errors'),
             ]
         provider_names = ['Ollama', 'KODEX (llama.cpp)']
         for index, name in enumerate(provider_names):

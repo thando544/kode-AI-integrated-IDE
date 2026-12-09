@@ -13,6 +13,7 @@ gi.require_version('Adw', '1')
 from gi.repository import Adw, Gdk, GLib  # noqa: E402
 
 from kodex_ide.app import Window  # noqa: E402
+from kodex_ide.code_suggestions import CodeSuggestionTarget  # noqa: E402
 from kodex_ide.settings import Settings  # noqa: E402
 from kodex_ide import ui_theme  # noqa: E402
 
@@ -31,6 +32,21 @@ def run(window: Window, root: Path) -> None:
     view = window.editor.view_for('src/calc.py')
     check('file opens in a tab, editable', view is not None and view.editable)
     buffer = view.buffer
+    window.editor.check_file('src/calc.py')
+    check('manual file check runs built-in diagnostics', view.diagnostics_checked and not view.diagnostics)
+
+    original = view.text()
+    buffer.set_text('def broken(:\n')
+    window.editor.check_file('src/calc.py')
+    error_tag = buffer.get_tag_table().lookup('diagnostic-error')
+    check('syntax errors are underlined and listed', bool(view.diagnostics) and buffer.get_iter_at_offset(0).has_tag(error_tag))
+    buffer.set_text('def broken(:\n')
+    window.editor.save()
+    check('saving reruns safe diagnostics',
+          view.diagnostics_checked and bool(view.diagnostics) and view.diagnostics[0].code == 'python.syntax')
+    check('assistant context includes current diagnostics', 'python.syntax' in window._agent_editor_context())
+    buffer.set_text(original)
+    window.editor.save()
 
     buffer.place_cursor(buffer.get_end_iter())
     buffer.insert_at_cursor('# typed by me\n')
@@ -92,6 +108,28 @@ def run(window: Window, root: Path) -> None:
     check('text size is remembered and clamped', window.settings.get('font_size') == 15)
     ui_theme.set_theme('kodex-dark')
     ui_theme.set_font_size(11)
+
+    snapshot = view.text()
+    suggestion_target = CodeSuggestionTarget(
+        path='src/calc.py', language='Python', snapshot=snapshot, selection='',
+        surrounding_code=snapshot, start_offset=len(snapshot), end_offset=len(snapshot),
+        line=view.cursor[0], column=view.cursor[1], diagnostics=(),
+    )
+    view.show_suggestion(suggestion_target, '# rejected suggestion\n')
+    check('suggestions are previewed without changing the buffer', view.text() == snapshot)
+    view._dismiss_suggestion()
+    check('dismissing a suggestion leaves the buffer untouched', view.text() == snapshot)
+    buffer.set_text(snapshot + '# changed while generating\n')
+    view.show_suggestion(suggestion_target, '# stale suggestion\n')
+    check('suggestions for a stale buffer are discarded',
+          '# stale suggestion' not in view.text() and view.suggestion_stack.get_visible_child_name() == 'prompt')
+    buffer.set_text(snapshot)
+    view.show_suggestion(suggestion_target, '\n# accepted suggestion\n')
+    view._accept_suggestion()
+    check('accepting inserts code into the unsaved buffer', '# accepted suggestion' in view.text() and window.docs.open['src/calc.py'].dirty)
+    check('accepted code is not written to disk automatically', '# accepted suggestion' not in target.read_text())
+    window.editor.save()
+    check('saving persists the accepted suggestion', '# accepted suggestion' in target.read_text())
 
     window.editor.close_current()
     check('closing a clean tab works', not window.editor.views)

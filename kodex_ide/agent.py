@@ -11,14 +11,15 @@ from .tools import Toolbox
 SYSTEM_PROMPT = """You are KODEX IDE, a careful coding assistant working inside one project folder on the user's computer.
 
 HOW YOU WORK
-1. The IDE runs project_overview before your first response in a conversation and includes verified results in the request. Do not call it again unless you need a refreshed overview. For architecture, dependencies, data-flow or diagrams, call architecture_report. Then use list_dir, search_code and read_file only for details the report does not already evidence. Do this before proposing any change.
+1. The IDE runs project_overview before your first response in a conversation and includes evidence-backed results in the request. Do not call it again unless you need a refreshed overview. For detailed architecture, dependencies, data-flow, coding conventions or diagrams, call architecture_report. Use diagnose_file for safe syntax/import diagnostics, then list_dir, search_code and read_file for details the report does not already evidence. Do this before proposing any change.
 2. Prefer structured repository intelligence over guessing. Findings are marked verified, inferred or unknown — keep that distinction in your answers and cite file paths and line ranges from tool evidence.
-3. For code changes, inspect the target's callers or neighboring implementation and the relevant tests before editing, when they exist. Follow the patterns already used in those files.
-4. Read in small pieces. read_file returns at most 200 lines; page through longer files with start and end. Never guess what a file contains. Do not re-read ranges you already have without a reason.
-5. Never edit a file you have not read in this conversation. edit_file needs old_text copied exactly from what you read. If it fails, read the file again.
-6. Make the smallest change that solves the task. Use create_file only for genuinely new files.
-7. After a change, call run_checks (typecheck, then test) when the project has them, and report the result honestly.
-8. The user approves each edit, new file and check run. If they decline, do not retry the same change; ask what they want instead.
+3. Use the overview's conventions and ranked source modules to orient yourself. Treat measured or inferred profiles as clues, not rules; verify them against the target, nearby implementations, and current tests. Follow explicit formatter/linter configuration and the most local consistent examples.
+4. For code changes, inspect the target's callers or neighboring implementation and the relevant tests before editing, when they exist. Follow the patterns already used in those files.
+5. Read in small pieces. read_file returns at most 200 lines; page through longer files with start and end. Never guess what a file contains. Do not re-read ranges you already have without a reason.
+6. Never edit a file you have not read in this conversation. edit_file needs old_text copied exactly from what you read. If it fails, read the file again.
+7. Make the smallest change that solves the task. Use create_file only for genuinely new files.
+8. After a change, call run_checks (typecheck, then test) when the project has them, and report the result honestly.
+9. The user approves each edit, new file and check run. If they decline, do not retry the same change; ask what they want instead.
 
 HONESTY
 - Say what you verified and what you did not. Do not claim a file was changed, or a check passed, unless the tool said so.
@@ -89,6 +90,9 @@ def _overview_context(overview: dict[str, Any]) -> str:
     top_level = [
         {'path': str(item.get('path') or '')[:160], 'kind': str(item.get('kind') or '')[:40]}
         for item in _records(overview.get('top_level'), 30)
+        if item.get('kind') == 'dir'
+        and not str(item.get('path') or '').split('/', 1)[0].startswith('.')
+        and not item.get('contents') == 'skipped'
     ]
     important_modules = [
         {
@@ -98,6 +102,39 @@ def _overview_context(overview: dict[str, Any]) -> str:
         }
         for item in _records(overview.get('important_modules'), 20)
     ]
+    conventions = overview.get('conventions')
+    convention_context: dict[str, Any] = {}
+    if _is_dict(conventions):
+        convention_context['formatting_configs'] = _bounded_strings(
+            [item.get('path') for item in _records(conventions.get('formatting_configs'), 6)],
+            4,
+        )
+        convention_context['architectural_patterns'] = [
+            {
+                'name': str(item.get('name') or '')[:40],
+                'count': item.get('count'),
+                'examples': [
+                    str(example.get('name') or example.get('path') or '')[:100]
+                    for example in _records(item.get('examples'), 2)
+                ],
+            }
+            for item in _records(conventions.get('architectural_patterns'), 4)
+        ]
+        convention_context['language_profiles'] = [
+            {
+                key: item.get(key)
+                for key in (
+                    'language', 'sampled_files', 'sampled_signatures',
+                    'annotated_signatures', 'annotation_ratio',
+                )
+                if key in item
+            }
+            for item in _records(conventions.get('language_profiles'), 2)
+        ]
+        convention_context['test_patterns'] = [
+            {'name': item.get('name'), 'files': item.get('files')}
+            for item in _records(conventions.get('test_patterns'), 3)
+        ]
     manifest_paths = _bounded_strings(overview.get('manifest_paths'), 40)
     test_directories: list[str] = []
     test_files_sample: list[str] = []
@@ -116,6 +153,7 @@ def _overview_context(overview: dict[str, Any]) -> str:
         'top_level': top_level,
         'important_modules': important_modules,
         'manifest_paths': manifest_paths,
+        'conventions': convention_context,
     })
     testing = overview.get('testing')
     if _is_dict(testing):
@@ -133,7 +171,6 @@ def _overview_context(overview: dict[str, Any]) -> str:
             'package.json', 'pyproject.toml', 'Cargo.toml', 'go.mod', 'pom.xml',
             'build.gradle', 'build.gradle.kts', 'requirements.txt', 'setup.py',
             'Makefile', 'CMakeLists.txt', 'tsconfig.json', 'docker-compose.yml',
-            'README.md', 'README', 'readme.md',
         )
         for path in preferred:
             manifest = manifests.get(path)
@@ -153,18 +190,24 @@ def _overview_context(overview: dict[str, Any]) -> str:
         summary['context_truncated'] = True
         if len(manifest_excerpts) > 1:
             manifest_excerpts.pop()
-        elif len(important_modules) > 8:
-            important_modules.pop()
         elif len(top_level) > 8:
             top_level.pop()
-        elif len(entry_points) > 4:
-            entry_points.pop()
+        elif len(manifest_paths) > 4:
+            manifest_paths.pop()
         elif len(test_files_sample) > 4:
             test_files_sample.pop()
         elif len(test_directories) > 3:
             test_directories.pop()
-        elif len(manifest_paths) > 4:
-            manifest_paths.pop()
+        elif len(convention_context.get('architectural_patterns', [])) > 2:
+            convention_context['architectural_patterns'].pop()
+        elif len(convention_context.get('formatting_configs', [])) > 2:
+            convention_context['formatting_configs'].pop()
+        elif len(convention_context.get('test_patterns', [])) > 1:
+            convention_context['test_patterns'].pop()
+        elif len(important_modules) > 8:
+            important_modules.pop()
+        elif len(entry_points) > 4:
+            entry_points.pop()
         elif manifest_excerpts:
             excerpt = manifest_excerpts[0]['text']
             if len(excerpt) > 80:

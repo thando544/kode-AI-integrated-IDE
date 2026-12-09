@@ -8,7 +8,7 @@ from .types import Finding, Relationship
 
 
 def build_report(payload: dict[str, Any]) -> dict[str, Any]:
-    """Assemble the nine required sections from an engine payload."""
+    """Assemble the evidence-backed report sections from an engine payload."""
     stack = payload.get('technology_stack') or {}
     entrypoints = payload.get('entrypoints') or []
     modules = payload.get('module_map') or []
@@ -59,6 +59,7 @@ def build_report(payload: dict[str, Any]) -> dict[str, Any]:
         'routes_non_production': architecture.get('routes_non_production') or [],
         'startup_relationships': startup_links,
         'testing_infrastructure': testing,
+        'conventions': payload.get('conventions') or {},
         'architectural_observations': observations,
         'known_limitations': _unique(limitations),
         'architecture_diagram_mermaid': mermaid,
@@ -221,11 +222,35 @@ def render_text_report(report: dict[str, Any]) -> str:
     for item in testing.get('findings') or []:
         lines.extend(_format_finding(item))
     lines.append('')
-    lines.append('## 8. Architectural observations')
+    lines.append('## 8. Repository conventions')
+    conventions = report.get('conventions') or {}
+    for item in conventions.get('formatting_configs') or []:
+        lines.append(f"- Verified formatting configuration: {item.get('path')}")
+    for item in conventions.get('architectural_patterns') or []:
+        examples = ', '.join(
+            example.get('name') or example.get('path') or ''
+            for example in item.get('examples') or []
+        )
+        lines.append(
+            f"- [{item.get('status')}] {item.get('count')} {item.get('name')} pattern(s)"
+            + (f": {examples}" if examples else '')
+        )
+    for item in conventions.get('language_profiles') or []:
+        lines.append(
+            f"- [{item.get('status')}] {item.get('language')} annotations: "
+            f"{item.get('annotated_signatures')}/{item.get('sampled_signatures')} "
+            f"sampled function signatures"
+        )
+    for item in conventions.get('test_patterns') or []:
+        lines.append(
+            f"- Verified test framework import {item.get('name')} in {item.get('files')} test file(s)"
+        )
+    lines.append('')
+    lines.append('## 9. Architectural observations')
     for item in report.get('architectural_observations') or []:
         lines.extend(_format_finding(item))
     lines.append('')
-    lines.append('## 9. Known limitations')
+    lines.append('## 10. Known limitations')
     for item in report.get('known_limitations') or []:
         lines.append(f"- {item}")
     lines.append('')

@@ -12,6 +12,8 @@ gi.require_version('Gdk', '4.0')
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from .documents import DocumentError, Documents  # noqa: E402
+from .code_suggestions import CodeSuggestionTarget  # noqa: E402
+from .diagnostics import diagnose_text, supports_diagnostics  # noqa: E402
 from .filetypes import IMAGE_EXTENSIONS  # noqa: E402
 from .safety import PathError  # noqa: E402
 from .ui_codeview import CodeView  # noqa: E402
@@ -21,9 +23,11 @@ from .ui_editor_save import SaveFlow  # noqa: E402
 class Editor(SaveFlow, Gtk.Box):
     def __init__(self, on_status: Callable[[str], None], on_dirty: Callable[[set[str]], None],
                  on_cursor: Callable[[str, int, int], None], on_active: Callable[[str | None], None],
-                 on_open_folder: Callable[[], None] | None = None):
+                 on_open_folder: Callable[[], None] | None = None,
+                 on_suggest: Callable[[str, CodeSuggestionTarget, str], None] | None = None):
         Gtk.Box.__init__(self, orientation=Gtk.Orientation.VERTICAL, hexpand=True, vexpand=True)
         self.on_status, self.on_dirty, self.on_cursor, self.on_active = on_status, on_dirty, on_cursor, on_active
+        self.on_suggest = on_suggest
         self.docs: Documents | None = None
         self.views: dict[str, CodeView] = {}
         self.image_previews: dict[str, tuple[Gtk.Picture, Gtk.Label]] = {}
@@ -75,7 +79,10 @@ class Editor(SaveFlow, Gtk.Box):
             return None
         if rel not in self.views:
             view = CodeView(document, lambda text, r=rel: self._edited(r, text),
-                            lambda line, col, r=rel: self.on_cursor(r, line, col), lambda r=rel: self.reload(r))
+                            lambda line, col, r=rel: self.on_cursor(r, line, col),
+                            lambda r=rel: self.reload(r),
+                            lambda r=rel: self.check_file(r),
+                            lambda target, task, r=rel: self._request_suggestion(r, target, task))
             page = self.tabs.append(view)
             page.set_title(rel.rsplit('/', 1)[-1])
             page.set_tooltip(rel)
@@ -89,6 +96,34 @@ class Editor(SaveFlow, Gtk.Box):
         self.refresh()
         self.on_active(self.current())
         return view
+
+    def diagnose_saved_file(self, rel: str) -> None:
+        if supports_diagnostics(rel):
+            self.check_file(rel)
+
+    def check_file(self, rel: str) -> None:
+        view = self.views.get(rel)
+        if self.docs is None or view is None:
+            return
+        if not supports_diagnostics(rel):
+            view.set_diagnostics([], checked=False)
+            self.on_status(f'No safe built-in diagnostics are available for {rel}.')
+            return
+        diagnostics = diagnose_text(self.docs.project, rel, view.text())
+        view.set_diagnostics(diagnostics)
+        if diagnostics:
+            self.on_status(f'{len(diagnostics)} issue(s) found in {rel}.')
+        else:
+            self.on_status(f'No issues found in {rel}.')
+
+    def _request_suggestion(self, rel: str, target: CodeSuggestionTarget, task: str) -> None:
+        view = self.views.get(rel)
+        if view is None:
+            return
+        if self.on_suggest is None:
+            view.suggestion_failed('AI code suggestions are unavailable.')
+            return
+        self.on_suggest(rel, target, task)
 
     @staticmethod
     def _is_image(rel: str) -> bool:

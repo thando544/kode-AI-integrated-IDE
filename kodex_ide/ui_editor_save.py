@@ -19,6 +19,7 @@ class SaveFlow:
     tabs: Adw.TabView
     pages: dict[str, Adw.TabPage]
     on_status: Callable[[str], None]
+    diagnose_saved_file: Callable[[str], None]
 
     def rel_of(self, page: Adw.TabPage) -> str | None:
         return next((rel for rel, candidate in self.pages.items() if candidate == page), None)
@@ -43,6 +44,7 @@ class SaveFlow:
             return
         self.on_status(f'Saved {rel}')
         self.refresh()  # type: ignore[attr-defined]
+        self.diagnose_saved_file(rel)
 
     def _conflict_answer(self, rel: str, choice: str) -> None:
         if choice == 'reload':
@@ -55,6 +57,7 @@ class SaveFlow:
                 return
             self.on_status(f'Saved {rel}')
             self.refresh()  # type: ignore[attr-defined]
+            self.diagnose_saved_file(rel)
 
     def save_all(self) -> None:
         if self.docs is None:

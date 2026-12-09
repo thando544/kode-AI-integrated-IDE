@@ -14,6 +14,8 @@ from .editing import dedent_lines, indent_after_newline, indent_lines, tab_inser
 
 def as_iter(result):
     """GTK4 line lookups return (found, iter) in some bindings and a bare iter in others."""
+    if hasattr(result, 'iter'):
+        return result.iter
     return result[1] if isinstance(result, tuple) else result
 
 

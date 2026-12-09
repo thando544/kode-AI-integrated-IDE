@@ -7,7 +7,9 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
+
+import tomllib
 
 from .common import ToolError, read_text
 from .safety import Project
@@ -66,19 +68,78 @@ def check_command(project: Project, check: str) -> list[str] | None:
     root = project.root
     package = root / 'package.json'
     if package.is_file():
-        try:
-            scripts = json.loads(package.read_text('utf-8')).get('scripts', {})
-        except (OSError, ValueError):
-            scripts = {}
+        scripts = _package_scripts(package)
         if check == 'test' and scripts.get('test'):
             return ['npm', 'run', '--silent', 'test']
         if check == 'typecheck':
             for name in ('typecheck', 'check'):
                 if scripts.get(name):
                     return ['npm', 'run', '--silent', name]
+    if check == 'typecheck':
+        tsconfig = root / 'tsconfig.json'
+        if tsconfig.is_file():
+            local_tsc = root / 'node_modules' / '.bin' / 'tsc'
+            tsc = str(local_tsc) if local_tsc.is_file() else shutil.which('tsc')
+            if tsc:
+                return [tsc, '--noEmit']
+        python_checker = _python_checker(root)
+        if python_checker:
+            return python_checker
+        if (root / 'go.mod').is_file() and shutil.which('go'):
+            return ['go', 'vet', './...']
+        if (root / 'Cargo.toml').is_file() and shutil.which('cargo'):
+            return ['cargo', 'check', '--offline']
     if check == 'test' and ((root / 'pytest.ini').is_file() or (root / 'tests').is_dir() or (root / 'pyproject.toml').is_file()):
         return ['pytest', '-q', '-x'] if shutil.which('pytest') else ['python3', '-m', 'unittest', 'discover', '-q']
     return None
+
+
+def _package_scripts(path: Path) -> dict[str, Any]:
+    try:
+        decoded: Any = json.loads(path.read_text('utf-8'))
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(decoded, dict):
+        return {}
+    manifest = cast(dict[str, Any], decoded)
+    scripts: Any = manifest.get('scripts', {})
+    return cast(dict[str, Any], scripts) if isinstance(scripts, dict) else {}
+
+
+def _python_checker(root: Path) -> list[str] | None:
+    config: dict[str, Any] = {}
+    pyproject = root / 'pyproject.toml'
+    if pyproject.is_file():
+        try:
+            config = tomllib.loads(pyproject.read_text('utf-8'))
+        except (OSError, tomllib.TOMLDecodeError):
+            config = {}
+    tool_config: object = config.get('tool', {})
+    if not isinstance(tool_config, dict):
+        tool_config = {}
+    configured = {
+        'pyright': 'pyright' in tool_config or (root / 'pyrightconfig.json').is_file(),
+        'mypy': (
+            'mypy' in tool_config or (root / 'mypy.ini').is_file()
+            or (root / '.mypy.ini').is_file()
+            or _has_ini_section(root / 'setup.cfg', 'mypy')
+        ),
+        'ruff': (
+            'ruff' in tool_config or (root / 'ruff.toml').is_file()
+            or (root / '.ruff.toml').is_file()
+        ),
+    }
+    for name in ('pyright', 'mypy', 'ruff'):
+        if configured[name] and shutil.which(name):
+            return [name, 'check', '.'] if name == 'ruff' else [name, '.']
+    return None
+
+
+def _has_ini_section(path: Path, section: str) -> bool:
+    try:
+        return any(line.strip().casefold() == f'[{section}]' for line in path.read_text('utf-8').splitlines())
+    except OSError:
+        return False
 
 
 def run_checks(project: Project, args: dict[str, Any]) -> dict[str, Any]:
@@ -120,7 +181,7 @@ def preview(project: Project, name: str, args: dict[str, Any]) -> str:
             return f'Create {args.get("path")} ({len(content.splitlines())} lines)\n\n{head}'
         if name == 'run_checks':
             command = check_command(project, str(args.get('check', '')))
-            return f'Run the project {args.get("check")} script: {" ".join(command) if command else "(none configured)"}'
+            return f'Run the configured project {args.get("check")} checker: {" ".join(command) if command else "(none configured)"}'
     except Exception as error:  # noqa: BLE001 - a preview must never crash the approval prompt
         return f'{name}: {error}'
     return f'{name} {json.dumps(args)}'
